@@ -19,7 +19,7 @@ use fluxion_ops::{
     Biquad, FadeShape, Sos, allpass, bandpass, butterworth_highpass, butterworth_lowpass,
     certify_sos, chebyshev1_highpass, chebyshev1_lowpass, chebyshev2_highpass, chebyshev2_lowpass,
     chorus, compand, delay, echo, fade, flanger, gain, high_shelf, low_shelf, normalize_peak,
-    notch, overdrive, peaking, phaser, reverb, reverse, small_gain_certify, sos_filter, tremolo,
+    notch, overdrive, peaking, phaser, reverb, reverse, small_gain_certify, tremolo,
 };
 use fluxion_rt::RtGraph;
 use rayon::prelude::*;
@@ -949,14 +949,27 @@ fn op_rt(op: &Op, fs: u32) -> Option<RtGraph> {
 /// CPU is the right default here. The GPU pays off for **resident / repeated** workloads where the
 /// data stays on the device (e.g. a differentiable training loop).
 pub fn sos_filter_batch(rows: &[f32], frames: usize, sos: &[Biquad]) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows.len()];
+    sos_filter_batch_into(rows, &mut out, frames, sos);
+    out
+}
+
+/// Like [`sos_filter_batch`], writing directly into caller-owned `out` (zero extra output copy).
+pub fn sos_filter_batch_into(rows: &[f32], out: &mut [f32], frames: usize, sos: &[Biquad]) {
+    assert_eq!(rows.len(), out.len());
     let n_rows = rows.len().checked_div(frames).unwrap_or(0);
-    if n_rows <= 1 || sos.is_empty() {
-        return sos_filter(rows, sos);
+    if n_rows == 0 || frames == 0 {
+        return;
     }
-    // Group size trades SIMD-lane fill (wider) against rayon task count (narrower).
-    // On AVX2 the 8-row register-transpose kernel is both the fastest and the most
-    // parallel choice (one vector of rows per group, no bounce buffer); elsewhere,
-    // shrink from 16 toward 8 rows only when fixed groups would leave threads idle.
+    if sos.is_empty() {
+        out.copy_from_slice(rows);
+        return;
+    }
+    if n_rows == 1 {
+        out.copy_from_slice(rows);
+        fluxion_ops::sos_filter_in_place(out, sos);
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     let avx2 = sos.len() <= 8 && std::arch::is_x86_feature_detected!("avx2");
     #[cfg(not(target_arch = "x86_64"))]
@@ -969,11 +982,118 @@ pub fn sos_filter_batch(rows: &[f32], frames: usize, sos: &[Biquad]) -> Vec<f32>
     } else {
         (n_rows / threads).clamp(MIN_GROUP, BATCH_GROUP)
     };
-    let mut out = vec![0.0f32; rows.len()];
     out.par_chunks_mut(group * frames)
         .zip(rows.par_chunks(group * frames))
         .for_each(|(out_group, in_group)| dispatch_group(in_group, out_group, frames, sos));
-    out
+}
+
+/// Rayon-parallel stateful planar `[C, T]` DF2T SOS cascade (`f32`).
+///
+/// `state` has section-major layout `[K, C, 2]`; updated in place for streaming continuity.
+pub fn sos_filter_planar_stateful_f32(
+    input: &[f32],
+    output: &mut [f32],
+    channels: usize,
+    frames: usize,
+    sos: &[Biquad],
+    state: &mut [f32],
+) {
+    assert_eq!(input.len(), channels * frames);
+    assert_eq!(output.len(), channels * frames);
+    let k_len = sos.len();
+    assert_eq!(state.len(), k_len * channels * 2);
+    if channels == 0 || frames == 0 {
+        return;
+    }
+    if k_len == 0 {
+        output.copy_from_slice(input);
+        return;
+    }
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames * k_len >= PAR_MIN_WORK {
+        // Transpose state [K, C, 2] -> per-channel [C][K*2] for disjoint mutable parallel access.
+        let mut ch_states: Vec<Vec<f32>> = (0..channels)
+            .map(|c| {
+                let mut st = Vec::with_capacity(k_len * 2);
+                for k in 0..k_len {
+                    let idx = (k * channels + c) * 2;
+                    st.push(state[idx]);
+                    st.push(state[idx + 1]);
+                }
+                st
+            })
+            .collect();
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(ch_states.par_iter_mut())
+            .for_each(|((out_row, in_row), st)| {
+                fluxion_ops::sos_filter_planar_stateful_f32(in_row, out_row, 1, frames, sos, st);
+            });
+        for (c, st) in ch_states.iter().enumerate() {
+            for k in 0..k_len {
+                let idx = (k * channels + c) * 2;
+                state[idx] = st[k * 2];
+                state[idx + 1] = st[k * 2 + 1];
+            }
+        }
+    } else {
+        fluxion_ops::sos_filter_planar_stateful_f32(input, output, channels, frames, sos, state);
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` DF2T SOS cascade (`f64`).
+///
+/// `state` has section-major layout `[K, C, 2]`; updated in place for streaming continuity.
+pub fn sos_filter_planar_stateful_f64(
+    input: &[f64],
+    output: &mut [f64],
+    channels: usize,
+    frames: usize,
+    sos: &[fluxion_ops::Biquad64],
+    state: &mut [f64],
+) {
+    assert_eq!(input.len(), channels * frames);
+    assert_eq!(output.len(), channels * frames);
+    let k_len = sos.len();
+    assert_eq!(state.len(), k_len * channels * 2);
+    if channels == 0 || frames == 0 {
+        return;
+    }
+    if k_len == 0 {
+        output.copy_from_slice(input);
+        return;
+    }
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames * k_len >= PAR_MIN_WORK {
+        let mut ch_states: Vec<Vec<f64>> = (0..channels)
+            .map(|c| {
+                let mut st = Vec::with_capacity(k_len * 2);
+                for k in 0..k_len {
+                    let idx = (k * channels + c) * 2;
+                    st.push(state[idx]);
+                    st.push(state[idx + 1]);
+                }
+                st
+            })
+            .collect();
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(ch_states.par_iter_mut())
+            .for_each(|((out_row, in_row), st)| {
+                fluxion_ops::sos_filter_planar_stateful_f64(in_row, out_row, 1, frames, sos, st);
+            });
+        for (c, st) in ch_states.iter().enumerate() {
+            for k in 0..k_len {
+                let idx = (k * channels + c) * 2;
+                state[idx] = st[k * 2];
+                state[idx + 1] = st[k * 2 + 1];
+            }
+        }
+    } else {
+        fluxion_ops::sos_filter_planar_stateful_f64(input, output, channels, frames, sos, state);
+    }
 }
 
 /// Route one row-group to the AVX2 register-transpose kernel when it applies

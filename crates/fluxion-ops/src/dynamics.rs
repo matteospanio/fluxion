@@ -8,6 +8,8 @@
 //! Coefficients are computed here in an explicit design stage, never lazily inside
 //! the sample loop.
 
+use std::collections::VecDeque;
+
 /// Designed coefficients for a soft-knee feed-forward compressor.
 ///
 /// The envelope follower is a one-pole peak detector with separate attack/release smoothing; the
@@ -27,7 +29,18 @@ pub struct CompandCoeffs {
     pub knee_db: f32,
     /// Static make-up gain in dB, applied to every sample.
     pub makeup_db: f32,
+    slope: f32,
+    below_knee_lin: f32,
+    makeup_lin: f32,
+    inv_2w: f32,
+    one_minus_attack: f32,
+    one_minus_release: f32,
 }
+
+/// `20 * log10(2)` — converts `log2(x)` to dB.
+const LOG2_TO_DB: f32 = 6.020_6;
+/// `log2(10) / 20` — converts dB to power-of-2 exponent.
+const DB_TO_LOG2: f32 = 0.166_096_4;
 
 impl CompandCoeffs {
     /// Design from times (seconds) and levels. `attack`/`release` of `0` follow the peak instantly.
@@ -43,50 +56,70 @@ impl CompandCoeffs {
         // Shared with the standalone follower, so an attack time means the same thing in a
         // compressor as in a gate or a meter.
         let coef = |t: f32| crate::follower::smoothing_coef(t, fs);
+        let attack = coef(attack_s);
+        let release = coef(release_s);
+        let ratio = ratio.max(1.0);
+        let knee_db = knee_db.max(0.0);
+        let slope = 1.0 / ratio - 1.0;
+        let below_knee_db = threshold_db - 0.5 * knee_db;
+        // Subtract 1e-9 so the linear fast-path matches `(env + 1e-9)` floor strictly.
+        let below_knee_lin = (10f32.powf(below_knee_db / 20.0) - 1e-9).max(0.0);
+        let makeup_lin = 10f32.powf(makeup_db / 20.0);
+        let inv_2w = if knee_db > 0.0 { 0.5 / knee_db } else { 0.0 };
         CompandCoeffs {
-            attack: coef(attack_s),
-            release: coef(release_s),
+            attack,
+            release,
             threshold_db,
-            ratio: ratio.max(1.0),
-            knee_db: knee_db.max(0.0),
+            ratio,
+            knee_db,
             makeup_db,
+            slope,
+            below_knee_lin,
+            makeup_lin,
+            inv_2w,
+            one_minus_attack: 1.0 - attack,
+            one_minus_release: 1.0 - release,
         }
     }
 
     /// Advance the envelope by one sample and apply the gain. Returns `(new_env, output_sample)`.
     ///
     /// `env` is the previous peak-envelope state (start a fresh signal at `0.0`).
+    #[inline]
     pub fn step(&self, env: f32, x: f32) -> (f32, f32) {
         let level = x.abs();
         // One-pole peak follower: rise with `attack`, fall with `release`.
-        let coef = if level > env {
-            self.attack
+        let env = if level > env {
+            self.attack * env + self.one_minus_attack * level
         } else {
-            self.release
+            self.release * env + self.one_minus_release * level
         };
-        let env = coef * env + (1.0 - coef) * level;
 
-        // Gain computer in dB. `1e-9` floors the log so digital silence is finite.
-        let env_db = 20.0 * (env + 1e-9).log10();
+        // Fast linear bypass when below the soft-knee lower edge (zero log/exp).
+        if env <= self.below_knee_lin {
+            return (env, x * self.makeup_lin);
+        }
+
+        // Gain computer in dB via fast log2/exp2. `1e-9` floors the log so silence is finite.
+        let env_db = LOG2_TO_DB * (env + 1e-9).log2();
         let over = env_db - self.threshold_db;
-        let slope = 1.0 / self.ratio - 1.0; // <= 0 for compression
         let w = self.knee_db;
         let gain_db = if w > 0.0 {
             if 2.0 * over < -w {
-                0.0 // below the knee: unity
-            } else if 2.0 * over.abs() <= w {
-                // inside the knee: quadratic interpolation
-                slope * (over + w * 0.5).powi(2) / (2.0 * w)
+                0.0
+            } else if 2.0 * over <= w {
+                let t = over + w * 0.5;
+                self.slope * t * t * self.inv_2w
             } else {
-                slope * over // above the knee: full ratio
+                self.slope * over
             }
         } else if over > 0.0 {
-            slope * over // hard knee
+            self.slope * over
         } else {
             0.0
         };
 
-        let gain = 10f32.powf((gain_db + self.makeup_db) / 20.0);
+        let gain = ((gain_db + self.makeup_db) * DB_TO_LOG2).exp2();
         (env, x * gain)
     }
 }
@@ -209,11 +242,29 @@ fn limit_once(
 
     // Anticipate: the gain at n is the worst thing arriving within the lookahead window, so the
     // reduction can be in place before the peak instead of clamping on top of it.
+    // O(T) monotonic deque sweeping backwards over [n ..= min(n + window, frames - 1)].
     let window = ((lookahead * fs as f32).round() as usize).max(1);
     let mut anticipated = vec![1.0f32; frames];
-    for (n, slot) in anticipated.iter_mut().enumerate() {
-        let hi = (n + window + 1).min(frames);
-        *slot = required[n..hi].iter().copied().fold(1.0f32, f32::min);
+    let mut deque: VecDeque<usize> = VecDeque::with_capacity(window + 2);
+    for n in (0..frames).rev() {
+        let hi_incl = n + window;
+        while let Some(&front) = deque.front() {
+            if front > hi_incl {
+                deque.pop_front();
+            } else {
+                break;
+            }
+        }
+        let val = required[n];
+        while let Some(&back) = deque.back() {
+            if required[back] >= val {
+                deque.pop_back();
+            } else {
+                break;
+            }
+        }
+        deque.push_back(n);
+        anticipated[n] = required[*deque.front().unwrap()];
     }
 
     // Follow it with an asymmetric one-pole: fast enough down to complete inside the lookahead,

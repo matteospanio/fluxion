@@ -8,60 +8,80 @@
 //! ponytail: fixed delays (tuned at 44.1 kHz) give a consistent character; scaling them by `fs` and
 //! a differentiable VJP (E5) are refinements for later.
 
-/// One-pole-damped feedback comb: `y[n] = x[n] + g·lp(y[n-d])`, the low-pass state taming the tail.
-fn comb(input: &[f32], d: usize, g: f32, damp: f32) -> Vec<f32> {
-    let mut y = vec![0.0f32; input.len()];
-    let mut lp = 0.0f32;
-    for n in 0..input.len() {
-        let yd = if n >= d { y[n - d] } else { 0.0 };
-        lp = yd * (1.0 - damp) + lp * damp; // low-pass the feedback
-        y[n] = input[n] + g * lp;
-    }
-    y
-}
-
-/// Schroeder all-pass: `y[n] = -g·x[n] + x[n-d] + g·y[n-d]` (flat magnitude, diffuses phase).
-fn allpass(input: &[f32], d: usize, g: f32) -> Vec<f32> {
-    let mut y = vec![0.0f32; input.len()];
-    for n in 0..input.len() {
-        let xd = if n >= d { input[n - d] } else { 0.0 };
-        let yd = if n >= d { y[n - d] } else { 0.0 };
-        y[n] = -g * input[n] + xd + g * yd;
-    }
-    y
-}
-
-/// Reverberate `input`: `room_size` in `[0,1]` sets the comb feedback (tail length), `damping` in
-/// `[0,1]` rolls off the high end of the tail, `mix` in `[0,1]` is the wet/dry blend.
+/// Reverberate `input` at 44.1 kHz reference tunings: `room_size` in `[0,1]` sets the comb
+/// feedback (tail length), `damping` in `[0,1]` rolls off the high end of the tail, `mix` in
+/// `[0,1]` is the wet/dry blend.
 pub fn reverb(input: &[f32], room_size: f32, damping: f32, mix: f32) -> Vec<f32> {
+    reverb_with_fs(input, room_size, damping, mix, 44_100)
+}
+
+/// Reverberate `input` with delay lines scaled to sample rate `fs` (reference 44.1 kHz).
+///
+/// Runs in a single pass using compact circular ring buffers for the 4 parallel damped-feedback
+/// combs and 2 series Schroeder all-passes (zero full-signal intermediate allocations).
+pub fn reverb_with_fs(input: &[f32], room_size: f32, damping: f32, mix: f32, fs: u32) -> Vec<f32> {
     let n = input.len();
     if n == 0 {
         return Vec::new();
     }
-    const COMB_DELAYS: [usize; 4] = [1557, 1617, 1491, 1422];
-    const ALLPASS_DELAYS: [usize; 2] = [225, 556];
+    const BASE_COMB_DELAYS: [usize; 4] = [1557, 1617, 1491, 1422];
+    const BASE_ALLPASS_DELAYS: [usize; 2] = [225, 556];
+
+    let scale = (fs.max(1) as f64) / 44_100.0;
+    let scale_delay = |d: usize| ((d as f64 * scale).round() as usize).max(1);
+
     let g = room_size.clamp(0.0, 0.98); // < 1 keeps the comb feedback BIBO-stable
     let damp = damping.clamp(0.0, 1.0);
+    let one_minus_damp = 1.0 - damp;
+    let dry_gain = 1.0 - mix;
 
-    // Parallel combs, averaged.
-    let mut wet = vec![0.0f32; n];
-    for &d in &COMB_DELAYS {
-        for (w, c) in wet.iter_mut().zip(comb(input, d, g, damp)) {
-            *w += c;
+    // 4 parallel comb ring buffers + LP filter states.
+    let mut comb_bufs: [Vec<f32>; 4] =
+        core::array::from_fn(|i| vec![0.0f32; scale_delay(BASE_COMB_DELAYS[i])]);
+    let mut comb_idx = [0usize; 4];
+    let mut comb_lp = [0.0f32; 4];
+
+    // 2 series Schroeder all-pass ring buffers (x and y delay lines).
+    let mut ap_xbufs: [Vec<f32>; 2] =
+        core::array::from_fn(|i| vec![0.0f32; scale_delay(BASE_ALLPASS_DELAYS[i])]);
+    let mut ap_ybufs: [Vec<f32>; 2] =
+        core::array::from_fn(|i| vec![0.0f32; scale_delay(BASE_ALLPASS_DELAYS[i])]);
+    let mut ap_idx = [0usize; 2];
+
+    let mut out = Vec::with_capacity(n);
+    for &x in input {
+        let mut wet = 0.0f32;
+        for c in 0..4 {
+            let buf = &mut comb_bufs[c];
+            let idx = comb_idx[c];
+            let yd = buf[idx];
+            let lp = yd * one_minus_damp + comb_lp[c] * damp;
+            comb_lp[c] = lp;
+            let y = x + g * lp;
+            buf[idx] = y;
+            let next = idx + 1;
+            comb_idx[c] = if next == buf.len() { 0 } else { next };
+            wet += y;
         }
-    }
-    wet.iter_mut().for_each(|w| *w *= 0.25);
+        wet *= 0.25;
 
-    // Series all-pass diffusion.
-    for &d in &ALLPASS_DELAYS {
-        wet = allpass(&wet, d, 0.5);
-    }
+        for a in 0..2 {
+            let xb = &mut ap_xbufs[a];
+            let yb = &mut ap_ybufs[a];
+            let idx = ap_idx[a];
+            let xd = xb[idx];
+            let yd = yb[idx];
+            let y = -0.5 * wet + xd + 0.5 * yd;
+            xb[idx] = wet;
+            yb[idx] = y;
+            let next = idx + 1;
+            ap_idx[a] = if next == xb.len() { 0 } else { next };
+            wet = y;
+        }
 
-    input
-        .iter()
-        .zip(&wet)
-        .map(|(&x, &w)| (1.0 - mix) * x + mix * w)
-        .collect()
+        out.push(dry_gain * x + mix * wet);
+    }
+    out
 }
 
 #[cfg(test)]

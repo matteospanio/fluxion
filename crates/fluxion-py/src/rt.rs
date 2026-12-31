@@ -9,7 +9,9 @@
 //! Rust kernel runs. Streaming a signal in chunks is bit-identical to filtering it whole (the
 //! `SosStream` invariant), which is what makes it usable inside an audio callback pipeline.
 
-use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1, PyUntypedArrayMethods};
+use numpy::{
+    PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1, PyReadwriteArray2, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
@@ -54,7 +56,7 @@ fn sections_to_sos(sections: &PyReadonlyArray2<'_, f32>) -> PyResult<Vec<Biquad>
 /// design, not a thread-safe pool.
 #[pyclass]
 pub(crate) struct RtChain {
-    inner: RtGraph,
+    channels: Vec<RtGraph>,
     max_block: usize,
     fs: Option<u32>,
     verdict: Verdict,
@@ -62,9 +64,9 @@ pub(crate) struct RtChain {
 }
 
 impl RtChain {
-    /// Shared constructor tail: refuse an unstable cascade, pre-size, and record the certificate.
+    /// Shared constructor tail: pre-size every channel and record the certificate.
     fn build(
-        mut inner: RtGraph,
+        mut channels: Vec<RtGraph>,
         max_block: usize,
         fs: Option<u32>,
         verdict: Verdict,
@@ -73,9 +75,14 @@ impl RtChain {
         if max_block == 0 {
             return Err(PyValueError::new_err("max_block must be >= 1"));
         }
-        inner.prepare(max_block);
+        if channels.is_empty() {
+            return Err(PyValueError::new_err("channels must be >= 1"));
+        }
+        for ch in &mut channels {
+            ch.prepare(max_block);
+        }
         Ok(Self {
-            inner,
+            channels,
             max_block,
             fs,
             verdict,
@@ -87,19 +94,15 @@ impl RtChain {
 #[pymethods]
 impl RtChain {
     /// Lower `chain` to a realtime executor at sample rate `fs`, ready for blocks up to
-    /// `max_block` samples.
-    ///
-    /// The chain's coefficients are designed once at `fs` and certified on the stability ladder;
-    /// an `unstable` verdict is refused (`ValueError`). Chains containing an op with no realtime
-    /// lowering — `normalize` / `fade` / `reverse` / the modulated effects / feedback loops —
-    /// are refused too (design the chain without them; `normalize` needs the whole signal's peak,
-    /// so replace it with a static headroom `gain`). `prepare` happens here: `process` never
-    /// allocates afterwards.
+    /// `max_block` samples across `channels` independent streams (default 1 = mono).
     #[staticmethod]
-    #[pyo3(signature = (chain, fs, max_block = 4096))]
-    fn from_chain(chain: &Chain, fs: u32, max_block: usize) -> PyResult<Self> {
+    #[pyo3(signature = (chain, fs, max_block = 4096, channels = 1))]
+    fn from_chain(chain: &Chain, fs: u32, max_block: usize, channels: usize) -> PyResult<Self> {
         if fs == 0 {
             return Err(PyValueError::new_err("fs must be >= 1"));
+        }
+        if channels == 0 {
+            return Err(PyValueError::new_err("channels must be >= 1"));
         }
         let cert = certify_graph(&chain.graph, fs);
         if cert.verdict == Verdict::Unstable {
@@ -108,26 +111,33 @@ impl RtChain {
                 cert.margin
             )));
         }
-        let inner = to_rt_graph(&chain.graph, fs).ok_or_else(|| {
-            PyValueError::new_err(
-                "chain cannot run in realtime: it contains a whole-signal op \
-                 (normalize / fade / reverse / limiter / loudnorm / pitchshift), a keyed op \
-                 or a feedback loop",
-            )
-        })?;
-        Self::build(inner, max_block, Some(fs), cert.verdict, cert.margin)
+        let mut graphs = Vec::with_capacity(channels);
+        for _ in 0..channels {
+            let g = to_rt_graph(&chain.graph, fs).ok_or_else(|| {
+                PyValueError::new_err(
+                    "chain cannot run in realtime: it contains a whole-signal op \
+                     (normalize / fade / reverse / limiter / loudnorm / pitchshift), a keyed op \
+                     or a feedback loop",
+                )
+            })?;
+            graphs.push(g);
+        }
+        Self::build(graphs, max_block, Some(fs), cert.verdict, cert.margin)
     }
 
     /// A realtime executor from already-designed SOS coefficients: a non-empty
-    /// `(n_sections, 5)` `[b0, b1, b2, a1, a2]` float32 array (`a0` normalised) — e.g. the
-    /// sections returned by `import_state_dict`, or `Chain.sos_coeffs(fs).reshape(-1, 5)`.
-    ///
-    /// The cascade is certified from its poles; an `unstable` verdict is refused (`ValueError`).
-    /// No sample rate is involved (the coefficients are already discrete-time), so
-    /// [`fs`](RtChain::fs) is `None`.
+    /// `(n_sections, 5)` `[b0, b1, b2, a1, a2]` float32 array (`a0` normalised), across
+    /// `channels` independent streams (default 1 = mono).
     #[staticmethod]
-    #[pyo3(signature = (sections, max_block = 4096))]
-    fn from_sections(sections: PyReadonlyArray2<'_, f32>, max_block: usize) -> PyResult<Self> {
+    #[pyo3(signature = (sections, max_block = 4096, channels = 1))]
+    fn from_sections(
+        sections: PyReadonlyArray2<'_, f32>,
+        max_block: usize,
+        channels: usize,
+    ) -> PyResult<Self> {
+        if channels == 0 {
+            return Err(PyValueError::new_err("channels must be >= 1"));
+        }
         let sos = sections_to_sos(&sections)?;
         let cert = certify_sos(&sos);
         if cert.verdict == Verdict::Unstable {
@@ -136,29 +146,25 @@ impl RtChain {
                 cert.margin
             )));
         }
-        Self::build(
-            RtGraph::filter(sos),
-            max_block,
-            None,
-            cert.verdict,
-            cert.margin,
-        )
+        let graphs: Vec<RtGraph> = (0..channels).map(|_| RtGraph::filter(sos.clone())).collect();
+        Self::build(graphs, max_block, None, cert.verdict, cert.margin)
     }
 
-    /// Filter one block: read `input`, write `output` — both 1-D **float32, C-contiguous** numpy
-    /// arrays of the **same length ≤ `max_block`**, and **distinct** (in-place aliasing is
-    /// rejected by the borrow check). Filter state is carried across calls; the call is
-    /// allocation-free and releases the GIL while the Rust kernel runs, so a Python DSP thread
-    /// doesn't block the rest of the process.
-    ///
-    /// The dtype is strict (a float64 array raises `TypeError` instead of silently copying):
-    /// allocate your block buffers once with `np.empty(n, np.float32)` and reuse them.
+    /// Filter one mono block: read `input`, write `output` — both 1-D **float32, C-contiguous**
+    /// numpy arrays of the **same length ≤ `max_block`**. Requires `channels == 1` (for
+    /// multichannel chains, use [`process_planar`](RtChain::process_planar)).
     fn process(
         &mut self,
         py: Python<'_>,
         input: PyReadonlyArray1<'_, f32>,
         mut output: PyReadwriteArray1<'_, f32>,
     ) -> PyResult<()> {
+        if self.channels.len() != 1 {
+            return Err(PyValueError::new_err(format!(
+                "process() requires channels == 1 (this RtChain has {} channels; use process_planar)",
+                self.channels.len()
+            )));
+        }
         let x = input.as_slice()?;
         let y = output.as_slice_mut()?;
         if x.len() != y.len() {
@@ -175,23 +181,54 @@ impl RtChain {
                 self.max_block
             )));
         }
-        let inner = &mut self.inner;
+        let inner = &mut self.channels[0];
         py.allow_threads(|| inner.process(x, y));
         Ok(())
     }
 
-    /// Swap the `node`-th filter's coefficients (depth-first order over the chain's filter ops,
-    /// see [`filter_count`](RtChain::filter_count)) to a new `(n_sections, 5)` cascade,
-    /// equal-power crossfaded over `fade_samples` — click-free live automation. `fade_samples=0`
-    /// swaps with a 1-sample fade (effectively immediate).
-    ///
-    /// The incoming cascade is certified first; `unstable` sections are refused (`ValueError`).
-    /// An out-of-range `node` raises `IndexError`.
-    ///
-    /// This is a **control-plane** call: it converts and certifies the sections — allocating,
-    /// and holding the GIL — before handing them to the engine's (allocation-free) crossfade
-    /// swap. Call it from a control thread between blocks, not from a hard-realtime audio
-    /// callback; [`process`](RtChain::process) is the only call designed for that path.
+    /// Filter one multichannel planar block: read `input`, write `output` — both 2-D
+    /// `(channels, frames)` **float32, C-contiguous** numpy arrays with `frames <= max_block`.
+    /// Allocation-free and releases the GIL while the Rust kernel runs.
+    fn process_planar(
+        &mut self,
+        py: Python<'_>,
+        input: PyReadonlyArray2<'_, f32>,
+        mut output: PyReadwriteArray2<'_, f32>,
+    ) -> PyResult<()> {
+        let in_shape = input.shape();
+        let out_shape = output.shape();
+        if in_shape != out_shape {
+            return Err(PyValueError::new_err(format!(
+                "input shape {in_shape:?} and output shape {out_shape:?} must match"
+            )));
+        }
+        let (n_ch, frames) = (in_shape[0], in_shape[1]);
+        if n_ch != self.channels.len() {
+            return Err(PyValueError::new_err(format!(
+                "channel count mismatch: input has {n_ch}, RtChain has {}",
+                self.channels.len()
+            )));
+        }
+        if frames > self.max_block {
+            return Err(PyValueError::new_err(format!(
+                "block of {frames} samples exceeds max_block = {}",
+                self.max_block
+            )));
+        }
+        let xs = input.as_slice()?;
+        let ys = output.as_slice_mut()?;
+        let graphs = &mut self.channels;
+        py.allow_threads(|| {
+            for (c, ch) in graphs.iter_mut().enumerate() {
+                let start = c * frames;
+                ch.process(&xs[start..start + frames], &mut ys[start..start + frames]);
+            }
+        });
+        Ok(())
+    }
+
+    /// Swap the `node`-th filter's coefficients across all channels to a new `(n_sections, 5)`
+    /// cascade, equal-power crossfaded over `fade_samples` — click-free live automation.
     #[pyo3(signature = (node, sections, fade_samples = 0))]
     fn set_coeffs(
         &mut self,
@@ -207,26 +244,35 @@ impl RtChain {
                 cert.margin
             )));
         }
-        if !self.inner.set_coeffs(node, &sos, fade_samples) {
-            return Err(PyIndexError::new_err(format!(
-                "filter node {node} out of range (filter_count = {})",
-                self.inner.filter_count()
-            )));
+        let count = self.channels[0].filter_count();
+        for ch in &mut self.channels {
+            if !ch.set_coeffs(node, &sos, fade_samples) {
+                return Err(PyIndexError::new_err(format!(
+                    "filter node {node} out of range (filter_count = {count})"
+                )));
+            }
         }
         Ok(())
     }
 
-    /// Reset all filter state and delay lines to silence (as if freshly built). Call on seek or
-    /// source switch so the tail of the previous audio doesn't bleed into the new one.
+    /// Reset all filter state and delay lines to silence across all channels.
     fn reset(&mut self) {
-        self.inner.reset();
+        for ch in &mut self.channels {
+            ch.reset();
+        }
+    }
+
+    /// Number of independent audio channels in this realtime executor.
+    #[getter]
+    fn channels(&self) -> usize {
+        self.channels.len()
     }
 
     /// Number of addressable filter (SOS) nodes, depth-first — the valid `node` range for
     /// [`set_coeffs`](RtChain::set_coeffs).
     #[getter]
     fn filter_count(&self) -> usize {
-        self.inner.filter_count()
+        self.channels[0].filter_count()
     }
 
     /// The largest block `process` accepts (set at construction).
@@ -258,8 +304,9 @@ impl RtChain {
 
     fn __repr__(&self) -> String {
         format!(
-            "RtChain(filters={}, max_block={}, fs={:?}, verdict={})",
-            self.inner.filter_count(),
+            "RtChain(channels={}, filters={}, max_block={}, fs={:?}, verdict={})",
+            self.channels.len(),
+            self.channels[0].filter_count(),
             self.max_block,
             self.fs,
             self.verdict

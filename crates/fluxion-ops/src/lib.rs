@@ -51,8 +51,9 @@ pub use fir::{
 pub use follower::{Detector, Follower, envelope};
 pub use gate::{Gate, gate, gate_keyed};
 pub use iir::{
-    Biquad, BiquadGrad, Sos, biquad_forward, biquad_vjp, butterworth_highpass, butterworth_lowpass,
-    sos_filter, sos_filter_in_place, sos_filter_interleaved, sos_filter_interleaved_chunk,
+    Biquad, Biquad64, BiquadGrad, Sos, biquad_forward, biquad_vjp, butterworth_highpass,
+    butterworth_lowpass, sos_filter, sos_filter_in_place, sos_filter_interleaved,
+    sos_filter_interleaved_chunk, sos_filter_planar_stateful_f32, sos_filter_planar_stateful_f64,
     sos_input_grad, sos_is_stable, sos_magnitude, sos_vjp,
 };
 pub use loudness::{
@@ -62,7 +63,7 @@ pub use loudness::{
 pub use modulation::{Chorus, Flanger, Lfo, Phaser, chorus, flanger, phaser};
 pub use rbj::{allpass, bandpass, high_shelf, low_shelf, notch, peaking};
 pub use resample::{Quality, Resampler};
-pub use reverb::reverb;
+pub use reverb::{reverb, reverb_with_fs};
 pub use stability::{
     Certificate, Verdict, certify_biquad, certify_sos, project_stable, project_stable_flat,
     small_gain_certify,

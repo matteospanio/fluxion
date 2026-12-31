@@ -62,6 +62,22 @@ impl Biquad {
     }
 }
 
+/// A normalized double-precision second-order section (`a0 == 1`):
+/// `H(z) = (b0 + b1 z⁻¹ + b2 z⁻²)/(1 + a1 z⁻¹ + a2 z⁻²)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Biquad64 {
+    /// Numerator tap for `x[n]`.
+    pub b0: f64,
+    /// Numerator tap for `x[n-1]`.
+    pub b1: f64,
+    /// Numerator tap for `x[n-2]`.
+    pub b2: f64,
+    /// Denominator tap for `y[n-1]`.
+    pub a1: f64,
+    /// Denominator tap for `y[n-2]`.
+    pub a2: f64,
+}
+
 /// A cascade of second-order sections.
 pub type Sos = Vec<Biquad>;
 
@@ -308,6 +324,108 @@ fn interleaved_impl(data: &mut [f32], channels: usize, sos: &[Biquad], state: &m
 #[target_feature(enable = "avx2")]
 unsafe fn interleaved_avx2(data: &mut [f32], channels: usize, sos: &[Biquad], state: &mut [f32]) {
     interleaved_impl(data, channels, sos, state);
+}
+
+/// Stateful Direct Form II Transposed SOS cascade over a planar `[channels, frames]` `f32` buffer.
+///
+/// `state` has section-major layout `[K, C, 2]` (i.e. `state[(k * channels + c) * 2 + 0..2]`
+/// holds `(s1, s2)` for section `k`, channel `c`) — matching TorchFX's DF2T state tensor 1:1.
+/// Updated in place so chunked streaming is sample-for-sample identical to whole-signal filtering.
+pub fn sos_filter_planar_stateful_f32(
+    input: &[f32],
+    output: &mut [f32],
+    channels: usize,
+    frames: usize,
+    sos: &[Biquad],
+    state: &mut [f32],
+) {
+    assert_eq!(input.len(), channels * frames);
+    assert_eq!(output.len(), channels * frames);
+    let k_len = sos.len();
+    assert_eq!(state.len(), k_len * channels * 2);
+    if channels == 0 || frames == 0 {
+        return;
+    }
+    if k_len == 0 {
+        output.copy_from_slice(input);
+        return;
+    }
+    let mut s1 = vec![0.0f32; k_len];
+    let mut s2 = vec![0.0f32; k_len];
+    for c in 0..channels {
+        for k in 0..k_len {
+            let idx = (k * channels + c) * 2;
+            s1[k] = state[idx];
+            s2[k] = state[idx + 1];
+        }
+        let in_row = &input[c * frames..(c + 1) * frames];
+        let out_row = &mut output[c * frames..(c + 1) * frames];
+        for (o, &x) in out_row.iter_mut().zip(in_row) {
+            let mut v = x;
+            for (k, bq) in sos.iter().enumerate() {
+                let y = bq.b0 * v + s1[k];
+                s1[k] = bq.b1 * v - bq.a1 * y + s2[k];
+                s2[k] = bq.b2 * v - bq.a2 * y;
+                v = y;
+            }
+            *o = v;
+        }
+        for k in 0..k_len {
+            let idx = (k * channels + c) * 2;
+            state[idx] = s1[k];
+            state[idx + 1] = s2[k];
+        }
+    }
+}
+
+/// Stateful Direct Form II Transposed SOS cascade over a planar `[channels, frames]` `f64` buffer.
+///
+/// `state` has section-major layout `[K, C, 2]` (updated in place for streaming continuity).
+pub fn sos_filter_planar_stateful_f64(
+    input: &[f64],
+    output: &mut [f64],
+    channels: usize,
+    frames: usize,
+    sos: &[Biquad64],
+    state: &mut [f64],
+) {
+    assert_eq!(input.len(), channels * frames);
+    assert_eq!(output.len(), channels * frames);
+    let k_len = sos.len();
+    assert_eq!(state.len(), k_len * channels * 2);
+    if channels == 0 || frames == 0 {
+        return;
+    }
+    if k_len == 0 {
+        output.copy_from_slice(input);
+        return;
+    }
+    let mut s1 = vec![0.0f64; k_len];
+    let mut s2 = vec![0.0f64; k_len];
+    for c in 0..channels {
+        for k in 0..k_len {
+            let idx = (k * channels + c) * 2;
+            s1[k] = state[idx];
+            s2[k] = state[idx + 1];
+        }
+        let in_row = &input[c * frames..(c + 1) * frames];
+        let out_row = &mut output[c * frames..(c + 1) * frames];
+        for (o, &x) in out_row.iter_mut().zip(in_row) {
+            let mut v = x;
+            for (k, bq) in sos.iter().enumerate() {
+                let y = bq.b0 * v + s1[k];
+                s1[k] = bq.b1 * v - bq.a1 * y + s2[k];
+                s2[k] = bq.b2 * v - bq.a2 * y;
+                v = y;
+            }
+            *o = v;
+        }
+        for k in 0..k_len {
+            let idx = (k * channels + c) * 2;
+            state[idx] = s1[k];
+            state[idx + 1] = s2[k];
+        }
+    }
 }
 
 /// All-pole filter `w[n] = x[n] - a1·w[n-1] - a2·w[n-2]` (i.e. `1/A(z)`), zero initial state.

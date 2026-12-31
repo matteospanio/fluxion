@@ -15,7 +15,7 @@
     clippy::type_complexity
 )]
 
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -25,7 +25,9 @@ use fluxion_io::checkpoint::{
     self, FlamoBiquadType, ImportOptions, Kind as CkptKind, StateDict, SvfType,
     Tensor as CkptTensor,
 };
-use fluxion_ops::{Biquad, certify_sos, project_stable_flat, sos_filter, sos_input_grad, sos_vjp};
+use fluxion_ops::{
+    Biquad, Biquad64, certify_sos, project_stable_flat, sos_filter, sos_vjp,
+};
 
 mod rt;
 use rt::RtChain;
@@ -194,6 +196,132 @@ fn as_channels(x: &Bound<'_, PyAny>) -> PyResult<(Vec<Vec<f32>>, usize)> {
             "expected a 1-D (T,) or 2-D (C, T) array, got {n}-D"
         ))),
     }
+}
+
+fn as_f32_2d<'py>(x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let py = x.py();
+    let np = py.import_bound("numpy")?;
+    let arr = if x.hasattr("__dlpack__")? {
+        np.call_method1("from_dlpack", (x,))?
+    } else {
+        np.call_method1("asarray", (x,))?
+    };
+    let kwargs = PyDict::new_bound(py);
+    kwargs.set_item("dtype", "float32")?;
+    let arr = np.call_method("ascontiguousarray", (arr,), Some(&kwargs))?;
+    arr.downcast_into::<PyArray2<f32>>()
+        .map_err(|e| PyValueError::new_err(format!("expected a 2-D float32-compatible array: {e}")))
+}
+
+fn as_f64_2d<'py>(x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let py = x.py();
+    let np = py.import_bound("numpy")?;
+    let arr = if x.hasattr("__dlpack__")? {
+        np.call_method1("from_dlpack", (x,))?
+    } else {
+        np.call_method1("asarray", (x,))?
+    };
+    let kwargs = PyDict::new_bound(py);
+    kwargs.set_item("dtype", "float64")?;
+    let arr = np.call_method("ascontiguousarray", (arr,), Some(&kwargs))?;
+    arr.downcast_into::<PyArray2<f64>>()
+        .map_err(|e| PyValueError::new_err(format!("expected a 2-D float64-compatible array: {e}")))
+}
+
+fn as_f32_1d_or_2d<'py>(x: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, usize)> {
+    let py = x.py();
+    let np = py.import_bound("numpy")?;
+    let arr = if x.hasattr("__dlpack__")? {
+        np.call_method1("from_dlpack", (x,))?
+    } else {
+        np.call_method1("asarray", (x,))?
+    };
+    let kwargs = PyDict::new_bound(py);
+    kwargs.set_item("dtype", "float32")?;
+    let arr = np.call_method("ascontiguousarray", (arr,), Some(&kwargs))?;
+    let ndim: usize = arr.getattr("ndim")?.extract()?;
+    if ndim != 1 && ndim != 2 {
+        return Err(PyValueError::new_err(format!(
+            "expected a 1-D (T,) or 2-D (C, T) array, got {ndim}-D"
+        )));
+    }
+    Ok((arr, ndim))
+}
+
+fn to_sos_matrix_f32(sos_arr: &Bound<'_, PyArray2<f32>>) -> PyResult<Vec<Biquad>> {
+    let ro = sos_arr.readonly();
+    let shape = ro.shape();
+    if shape[1] != 5 && shape[1] != 6 {
+        return Err(PyValueError::new_err(format!(
+            "sos must have shape (K, 5) or (K, 6), got {shape:?}"
+        )));
+    }
+    let slice = ro.as_slice()?;
+    let cols = shape[1];
+    let mut out = Vec::with_capacity(shape[0]);
+    for row in slice.chunks_exact(cols) {
+        if cols == 5 {
+            out.push(Biquad {
+                b0: row[0],
+                b1: row[1],
+                b2: row[2],
+                a1: row[3],
+                a2: row[4],
+            });
+        } else {
+            let inv_a0 = if row[3] != 0.0 && row[3] != 1.0 {
+                1.0 / row[3]
+            } else {
+                1.0
+            };
+            out.push(Biquad {
+                b0: row[0] * inv_a0,
+                b1: row[1] * inv_a0,
+                b2: row[2] * inv_a0,
+                a1: row[4] * inv_a0,
+                a2: row[5] * inv_a0,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn to_sos_matrix_f64(sos_arr: &Bound<'_, PyArray2<f64>>) -> PyResult<Vec<Biquad64>> {
+    let ro = sos_arr.readonly();
+    let shape = ro.shape();
+    if shape[1] != 5 && shape[1] != 6 {
+        return Err(PyValueError::new_err(format!(
+            "sos must have shape (K, 5) or (K, 6), got {shape:?}"
+        )));
+    }
+    let slice = ro.as_slice()?;
+    let cols = shape[1];
+    let mut out = Vec::with_capacity(shape[0]);
+    for row in slice.chunks_exact(cols) {
+        if cols == 5 {
+            out.push(Biquad64 {
+                b0: row[0],
+                b1: row[1],
+                b2: row[2],
+                a1: row[3],
+                a2: row[4],
+            });
+        } else {
+            let inv_a0 = if row[3] != 0.0 && row[3] != 1.0 {
+                1.0 / row[3]
+            } else {
+                1.0
+            };
+            out.push(Biquad64 {
+                b0: row[0] * inv_a0,
+                b1: row[1] * inv_a0,
+                b2: row[2] * inv_a0,
+                a1: row[4] * inv_a0,
+                a2: row[5] * inv_a0,
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn to_sos(coeffs: &[f32]) -> PyResult<Vec<Biquad>> {
@@ -438,15 +566,33 @@ impl Chain {
         x: &Bound<'py, PyAny>,
         fs: u32,
     ) -> PyResult<Bound<'py, PyArray2<f32>>> {
-        let (rows, ndim) = as_channels(x)?;
-        if ndim != 2 {
-            return Err(PyValueError::new_err(
-                "process_batch expects a 2-D (B, T) array (each row is one mono signal)",
-            ));
+        let arr = as_f32_2d(x)?;
+        let ro = arr.readonly();
+        let shape = ro.shape();
+        let (n_rows, frames) = (shape[0], shape[1]);
+
+        // Zero-copy fast path for pure-filter chains: read contiguous (B, T) directly
+        // and write straight into the output NumPy array with the GIL released.
+        if let Some(sos) = fluxion_backend::graph_to_sos(&self.graph, fs) {
+            let in_slice = ro.as_slice()?;
+            let out_arr = PyArray2::<f32>::zeros_bound(py, [n_rows, frames], false);
+            {
+                let mut rw = out_arr.readwrite();
+                let out_slice = rw.as_slice_mut()?;
+                py.allow_threads(|| {
+                    fluxion_backend::sos_filter_batch_into(in_slice, out_slice, frames, &sos);
+                });
+            }
+            return Ok(out_arr);
         }
-        let batch: Vec<Signal> = rows.into_iter().map(|r| Signal::new(fs, vec![r])).collect();
-        let out = fluxion_backend::process_batch(&self.graph, &batch);
-        // Each output signal is one row: take its (mono) first channel, matching per-row `process`.
+
+        let view = ro.as_array();
+        let batch: Vec<Signal> = view
+            .outer_iter()
+            .map(|r| Signal::new(fs, vec![r.to_vec()]))
+            .collect();
+        let graph = &self.graph;
+        let out = py.allow_threads(|| fluxion_backend::process_batch(graph, &batch));
         let out_rows: Vec<Vec<f32>> = out
             .into_iter()
             .map(|s| s.channels.into_iter().next().unwrap_or_default())
@@ -660,39 +806,245 @@ fn write_audio(path: &str, data: &Bound<'_, PyAny>, fs: u32, bits: Option<u16>) 
 
 // --- differentiable SOS primitives (wrapped by the Python autograd adapter) -------------------
 
-/// Forward pass of an SOS cascade. `coeffs` is a flat `[b0,b1,b2,a1,a2]·n_sections` array.
+/// Forward pass of an SOS cascade. Accepts 1-D `(T,)` or 2-D `(C, T)` float32 arrays.
+/// `coeffs` is a flat `[b0,b1,b2,a1,a2]·n_sections` array. Releases the GIL while filtering.
 #[pyfunction]
 fn sos_forward<'py>(
     py: Python<'py>,
     x: &Bound<'py, PyAny>,
     coeffs: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyArray1<f32>>> {
-    let (x, coeffs) = (as_f32_1d(x)?, as_f32_1d(coeffs)?);
-    let (x, coeffs) = (x.readonly(), coeffs.readonly());
-    let sos = to_sos(coeffs.as_slice()?)?;
-    Ok(sos_filter(x.as_slice()?, &sos).into_pyarray_bound(py))
+) -> PyResult<Bound<'py, PyAny>> {
+    let ((x_arr, ndim), coeffs_arr) = (as_f32_1d_or_2d(x)?, as_f32_1d(coeffs)?);
+    let coeffs_ro = coeffs_arr.readonly();
+    let sos = to_sos(coeffs_ro.as_slice()?)?;
+    if ndim == 1 {
+        let a = x_arr
+            .downcast_into::<PyArray1<f32>>()
+            .map_err(|e| PyValueError::new_err(format!("1-D array expected: {e}")))?;
+        let ro = a.readonly();
+        let xs = ro.as_slice()?;
+        let out = py.allow_threads(|| sos_filter(xs, &sos));
+        Ok(out.into_pyarray_bound(py).into_any())
+    } else {
+        let a = x_arr
+            .downcast_into::<PyArray2<f32>>()
+            .map_err(|e| PyValueError::new_err(format!("2-D array expected: {e}")))?;
+        let ro = a.readonly();
+        let shape = ro.shape();
+        let (channels, frames) = (shape[0], shape[1]);
+        let xs = ro.as_slice()?;
+        let out_arr = PyArray2::<f32>::zeros_bound(py, [channels, frames], false);
+        {
+            let mut rw = out_arr.readwrite();
+            let ys = rw.as_slice_mut()?;
+            py.allow_threads(|| fluxion_backend::sos_filter_batch_into(xs, ys, frames, &sos));
+        }
+        Ok(out_arr.into_any())
+    }
 }
 
-/// Analytic backward pass: returns `(grad_x, grad_coeffs)` for `grad_out = ∂L/∂y`. `grad_coeffs` is
-/// flat `[b0,b1,b2,a1,a2]·n_sections`.
+/// Analytic backward pass: returns `(grad_x, grad_coeffs)` for `grad_out = ∂L/∂y`.
+/// Accepts 1-D `(T,)` or 2-D `(C, T)` inputs; computes both gradients in a single VJP pass
+/// with the GIL released. `grad_coeffs` is flat `[b0,b1,b2,a1,a2]·n_sections` (summed across
+/// channels for 2-D inputs).
 #[pyfunction]
 fn sos_backward<'py>(
     py: Python<'py>,
     grad_out: &Bound<'py, PyAny>,
     x: &Bound<'py, PyAny>,
     coeffs: &Bound<'py, PyAny>,
-) -> PyResult<(Bound<'py, PyArray1<f32>>, Bound<'py, PyArray1<f32>>)> {
-    let (grad_out, x, coeffs) = (as_f32_1d(grad_out)?, as_f32_1d(x)?, as_f32_1d(coeffs)?);
-    let (grad_out, x, coeffs) = (grad_out.readonly(), x.readonly(), coeffs.readonly());
-    let sos = to_sos(coeffs.as_slice()?)?;
-    let g = grad_out.as_slice()?;
-    let grad_x = sos_input_grad(g, &sos);
-    let (_, grad_coeffs) = sos_vjp(x.as_slice()?, &sos, g);
-    let gc: Vec<f32> = grad_coeffs
-        .iter()
-        .flat_map(|b| [b.b0, b.b1, b.b2, b.a1, b.a2])
-        .collect();
-    Ok((grad_x.into_pyarray_bound(py), gc.into_pyarray_bound(py)))
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyArray1<f32>>)> {
+    let ((g_arr, g_ndim), (x_arr, x_ndim), coeffs_arr) = (
+        as_f32_1d_or_2d(grad_out)?,
+        as_f32_1d_or_2d(x)?,
+        as_f32_1d(coeffs)?,
+    );
+    if g_ndim != x_ndim {
+        return Err(PyValueError::new_err(format!(
+            "grad_out ({g_ndim}-D) and x ({x_ndim}-D) must have the same rank"
+        )));
+    }
+    let coeffs_ro = coeffs_arr.readonly();
+    let sos = to_sos(coeffs_ro.as_slice()?)?;
+
+    if x_ndim == 1 {
+        let g1 = g_arr
+            .downcast_into::<PyArray1<f32>>()
+            .map_err(|e| PyValueError::new_err(format!("1-D array expected: {e}")))?;
+        let x1 = x_arr
+            .downcast_into::<PyArray1<f32>>()
+            .map_err(|e| PyValueError::new_err(format!("1-D array expected: {e}")))?;
+        let (gro, xro) = (g1.readonly(), x1.readonly());
+        let (gs, xs) = (gro.as_slice()?, xro.as_slice()?);
+        let (grad_x, grad_coeffs) = py.allow_threads(|| sos_vjp(xs, &sos, gs));
+        let gc: Vec<f32> = grad_coeffs
+            .iter()
+            .flat_map(|b| [b.b0, b.b1, b.b2, b.a1, b.a2])
+            .collect();
+        Ok((
+            grad_x.into_pyarray_bound(py).into_any(),
+            gc.into_pyarray_bound(py),
+        ))
+    } else {
+        let g2 = g_arr
+            .downcast_into::<PyArray2<f32>>()
+            .map_err(|e| PyValueError::new_err(format!("2-D array expected: {e}")))?;
+        let x2 = x_arr
+            .downcast_into::<PyArray2<f32>>()
+            .map_err(|e| PyValueError::new_err(format!("2-D array expected: {e}")))?;
+        let (gro, xro) = (g2.readonly(), x2.readonly());
+        if gro.shape() != xro.shape() {
+            return Err(PyValueError::new_err(format!(
+                "grad_out shape {:?} != x shape {:?}",
+                gro.shape(),
+                xro.shape()
+            )));
+        }
+        let (channels, frames) = (xro.shape()[0], xro.shape()[1]);
+        let (gs, xs) = (gro.as_slice()?, xro.as_slice()?);
+        let gx_arr = PyArray2::<f32>::zeros_bound(py, [channels, frames], false);
+        let mut gc = vec![0.0f32; sos.len() * 5];
+        {
+            let mut gx_rw = gx_arr.readwrite();
+            let gx_slice = gx_rw.as_slice_mut()?;
+            py.allow_threads(|| {
+                for c in 0..channels {
+                    let row_x = &xs[c * frames..(c + 1) * frames];
+                    let row_g = &gs[c * frames..(c + 1) * frames];
+                    let (row_gx, row_gc) = sos_vjp(row_x, &sos, row_g);
+                    gx_slice[c * frames..(c + 1) * frames].copy_from_slice(&row_gx);
+                    for (k, b) in row_gc.iter().enumerate() {
+                        gc[k * 5] += b.b0;
+                        gc[k * 5 + 1] += b.b1;
+                        gc[k * 5 + 2] += b.b2;
+                        gc[k * 5 + 3] += b.a1;
+                        gc[k * 5 + 4] += b.a2;
+                    }
+                }
+            });
+        }
+        Ok((gx_arr.into_any(), gc.into_pyarray_bound(py)))
+    }
+}
+
+/// Stateful planar `[C, T]` DF2T SOS forward pass (`f32`) with GIL released.
+///
+/// Accepts `x` of shape `(C, T)`, `sos` of shape `(K, 5)` or `(K, 6)` (`a0`-normalized),
+/// and optional `state` of shape `(K, C, 2)`. Returns `(y, next_state)` where `y` is `(C, T)`
+/// and `next_state` is `(K, C, 2)`.
+#[pyfunction]
+#[pyo3(signature = (x, sos, state=None))]
+fn sos_forward_stateful_f32<'py>(
+    py: Python<'py>,
+    x: &Bound<'py, PyAny>,
+    sos: &Bound<'py, PyAny>,
+    state: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyArray2<f32>>, Bound<'py, PyArray3<f32>>)> {
+    let x_arr = as_f32_2d(x)?;
+    let sos_arr = as_f32_2d(sos)?;
+    let sections = to_sos_matrix_f32(&sos_arr)?;
+    let x_ro = x_arr.readonly();
+    let (channels, frames) = (x_ro.shape()[0], x_ro.shape()[1]);
+    let k_len = sections.len();
+
+    let state_arr = if let Some(st_any) = state {
+        let np = py.import_bound("numpy")?;
+        let arr = if st_any.hasattr("__dlpack__")? {
+            np.call_method1("from_dlpack", (st_any,))?
+        } else {
+            np.call_method1("asarray", (st_any,))?
+        };
+        let kwargs = PyDict::new_bound(py);
+        kwargs.set_item("dtype", "float32")?;
+        let arr = np.call_method("array", (arr,), Some(&kwargs))?;
+        let st3 = arr
+            .downcast_into::<PyArray3<f32>>()
+            .map_err(|e| PyValueError::new_err(format!("state must be 3-D (K, C, 2): {e}")))?;
+        if st3.shape() != [k_len, channels, 2] {
+            return Err(PyValueError::new_err(format!(
+                "state must have shape [{k_len}, {channels}, 2], got {:?}",
+                st3.shape()
+            )));
+        }
+        st3
+    } else {
+        PyArray3::<f32>::zeros_bound(py, [k_len, channels, 2], false)
+    };
+
+    let out_arr = PyArray2::<f32>::zeros_bound(py, [channels, frames], false);
+    {
+        let xs = x_ro.as_slice()?;
+        let mut out_rw = out_arr.readwrite();
+        let ys = out_rw.as_slice_mut()?;
+        let mut st_rw = state_arr.readwrite();
+        let st_slice = st_rw.as_slice_mut()?;
+        py.allow_threads(|| {
+            fluxion_backend::sos_filter_planar_stateful_f32(
+                xs, ys, channels, frames, &sections, st_slice,
+            );
+        });
+    }
+    Ok((out_arr, state_arr))
+}
+
+/// Stateful planar `[C, T]` DF2T SOS forward pass (`f64`) with GIL released.
+///
+/// Accepts `x` of shape `(C, T)`, `sos` of shape `(K, 5)` or `(K, 6)` (`a0`-normalized),
+/// and optional `state` of shape `(K, C, 2)`. Returns `(y, next_state)` where `y` is `(C, T)`
+/// and `next_state` is `(K, C, 2)`.
+#[pyfunction]
+#[pyo3(signature = (x, sos, state=None))]
+fn sos_forward_stateful_f64<'py>(
+    py: Python<'py>,
+    x: &Bound<'py, PyAny>,
+    sos: &Bound<'py, PyAny>,
+    state: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray3<f64>>)> {
+    let x_arr = as_f64_2d(x)?;
+    let sos_arr = as_f64_2d(sos)?;
+    let sections = to_sos_matrix_f64(&sos_arr)?;
+    let x_ro = x_arr.readonly();
+    let (channels, frames) = (x_ro.shape()[0], x_ro.shape()[1]);
+    let k_len = sections.len();
+
+    let state_arr = if let Some(st_any) = state {
+        let np = py.import_bound("numpy")?;
+        let arr = if st_any.hasattr("__dlpack__")? {
+            np.call_method1("from_dlpack", (st_any,))?
+        } else {
+            np.call_method1("asarray", (st_any,))?
+        };
+        let kwargs = PyDict::new_bound(py);
+        kwargs.set_item("dtype", "float64")?;
+        let arr = np.call_method("array", (arr,), Some(&kwargs))?;
+        let st3 = arr
+            .downcast_into::<PyArray3<f64>>()
+            .map_err(|e| PyValueError::new_err(format!("state must be 3-D (K, C, 2): {e}")))?;
+        if st3.shape() != [k_len, channels, 2] {
+            return Err(PyValueError::new_err(format!(
+                "state must have shape [{k_len}, {channels}, 2], got {:?}",
+                st3.shape()
+            )));
+        }
+        st3
+    } else {
+        PyArray3::<f64>::zeros_bound(py, [k_len, channels, 2], false)
+    };
+
+    let out_arr = PyArray2::<f64>::zeros_bound(py, [channels, frames], false);
+    {
+        let xs = x_ro.as_slice()?;
+        let mut out_rw = out_arr.readwrite();
+        let ys = out_rw.as_slice_mut()?;
+        let mut st_rw = state_arr.readwrite();
+        let st_slice = st_rw.as_slice_mut()?;
+        py.allow_threads(|| {
+            fluxion_backend::sos_filter_planar_stateful_f64(
+                xs, ys, channels, frames, &sections, st_slice,
+            );
+        });
+    }
+    Ok((out_arr, state_arr))
 }
 
 /// Filter a flat batch of `len(x) / frames` equal-length rows through an SOS cascade on the GPU
@@ -898,6 +1250,8 @@ fn _fluxion(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ensure_fs,
         sos_forward,
         sos_backward,
+        sos_forward_stateful_f32,
+        sos_forward_stateful_f64,
         import_state_dict,
         save_biquad_fxg,
     );
