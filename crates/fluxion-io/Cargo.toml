@@ -31,7 +31,7 @@ parquet = ["dep:arrow", "dep:parquet"]
 checkpoint = ["dep:safetensors"]
 
 [dependencies]
-fluxion-core = { package = "fluxion-dsp-core", path = "../fluxion-core", version = "0.3.0" }
+fluxion-core = { package = "fluxion-dsp-core", path = "../fluxion-core", version = "0.4.0" }
 hound = "3.5"
 symphonia = { version = "0.5", features = ["all-codecs", "all-formats"] }
 # Batch IO (feature `parquet`). default-features off keeps the transitive tree to the array/schema

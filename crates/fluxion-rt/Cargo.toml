@@ -27,6 +27,6 @@ workspace = true
 cpal = ["dep:cpal"]
 
 [dependencies]
-fluxion-core = { package = "fluxion-dsp-core", path = "../fluxion-core", version = "0.3.0" }
-fluxion-ops = { package = "fluxion-dsp-ops", path = "../fluxion-ops", version = "0.3.0" }
+fluxion-core = { package = "fluxion-dsp-core", path = "../fluxion-core", version = "0.4.0" }
+fluxion-ops = { package = "fluxion-dsp-ops", path = "../fluxion-ops", version = "0.4.0" }
 cpal = { version = "0.15", optional = true }

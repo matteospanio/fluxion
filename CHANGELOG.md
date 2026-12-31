@@ -20,6 +20,30 @@ All notable changes to fluxion are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Added
+
+- **Stateful planar `[C, T]` `f32`/`f64` kernels** (`fluxion_ops::stateful`, `fluxion_backend`,
+  and `fluxion._fluxion`): `sos_filter_planar_stateful_{f32,f64}`,
+  `compressor_planar_stateful_{f32,f64}`, `expander_planar_stateful_{f32,f64}`,
+  `limiter_planar_stateful_{f32,f64}`, `reverb_planar_stateful_{f32,f64}`, and
+  `delay_line_planar_{f32,f64}` with Rayon channel parallelism and GIL release in Python.
+- **Stateful AVX2 8×8 register-transpose SOS kernel**: `avx2_group::filter_group_8rows_stateful`
+  carries `[K, 8, 2]` DF2T state across blocks for full 8-channel groups in
+  `sos_filter_planar_stateful_f32` (respecting `TORCHFX_NO_SIMD`).
+- **Multichannel `RtChain`**: `RtChain(..., channels=N)` and `RtChain.from_sections(..., channels=N)`
+  with zero-allocation `process_planar(input, output)` and GIL release.
+- **Python API exports**: `certify_sos`, `load_fxg`, `save_biquad_fxg`, and `time_stretch`.
+
+### Changed
+
+- **Performance improvements**: O(T) monotonic-deque look-ahead in `limit_once`, single-pass
+  ring-buffer `reverb` / `reverb_with_fs` (zero intermediate full-signal allocations),
+  precomputed `log2`/`exp2` + linear below-knee bypass in `CompandCoeffs::step`, zero-copy
+  `Chain.process_batch` via `sos_filter_batch_into`, single-pass `sos_backward` with 2-D `(C, T)`
+  support, and fast-path `PyArray2` downcast in `fluxion-py`.
+
 ## [0.3.0] - 2026-10-13
 
 ### Changed
@@ -622,6 +646,7 @@ WebAssembly build and the browser chain API (roadmap W1–W2).
 
 - Pre-1.0: the public Rust/Python API and the `.fxg` on-disk format are not yet stable.
 
-[Unreleased]: https://github.com/matteospanio/fluxion/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/matteospanio/fluxion/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/matteospanio/fluxion/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/matteospanio/fluxion/compare/7e01854...v0.3.0
 [0.2.0]: https://github.com/matteospanio/fluxion/tree/7e01854

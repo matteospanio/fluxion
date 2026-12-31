@@ -54,9 +54,8 @@ fn a_gain_automated_over_a_second_matches_the_exact_envelope() {
     assert_eq!(out.frames(), frames);
 
     let compiled = curve.compile(FS);
-    for n in 0..frames {
+    for (n, &got) in out.channels[0].iter().enumerate().take(frames) {
         let want = compiled.at(n as u64);
-        let got = out.channels[0][n];
         assert_eq!(
             got, want,
             "frame {n}: rendered {got}, the envelope is {want} — sample by sample means exactly"

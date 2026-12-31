@@ -942,7 +942,7 @@ fn op_rt(op: &Op, fs: u32) -> Option<RtGraph> {
 /// [`sos_filter_interleaved`](fluxion_ops::sos_filter_interleaved) kernel — the IIR recurrence
 /// can't vectorize over *time*, but it vectorizes across the *batch* — and transposed back; the
 /// independent groups run in parallel on rayon (plan tasks C3/C6). Per-row results are identical
-/// to [`sos_filter`].
+/// to [`fluxion_ops::sos_filter`].
 ///
 /// The GPU kernel (`cuda::sos_filter_batch`, `cuda` feature) is far faster in raw **compute**
 /// (~59× on an RTX 3070), but a one-shot batch filter is dominated by host↔device transfer, so the
