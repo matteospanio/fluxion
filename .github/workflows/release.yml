@@ -42,12 +42,12 @@ jobs:
           - os: ubuntu-latest      # Linux aarch64, cross-built in the manylinux_2_28 container
             target: aarch64
             manylinux: "2_28"
-          - os: macos-14           # macOS Apple Silicon (arm64)
+          - os: macos-15           # macOS Apple Silicon (arm64)
             target: aarch64
           # macOS Intel, cross-built on Apple Silicon. It had its own `macos-13` runner, which
           # GitHub retired: the job waited 24 h for a machine that no longer exists, and the
           # v0.1.0 tag never published because of it. An abi3 wheel needs no x86_64 interpreter.
-          - os: macos-14
+          - os: macos-15
             target: x86_64
           - os: windows-latest     # Windows x64
             target: x64

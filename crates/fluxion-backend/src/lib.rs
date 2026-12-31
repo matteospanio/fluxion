@@ -1642,16 +1642,18 @@ mod avx2_group {
         debug_assert_eq!(in_group.len(), 8 * frames);
         debug_assert_eq!(out_group.len(), 8 * frames);
         // SAFETY: forwarding the caller's contract (AVX2 verified, exact 8-row group).
+        let mut zero_state = [0.0f32; 8 * 8 * 2];
+        let st = &mut zero_state[..sos.len() * 8 * 2];
         unsafe {
             match sos.len() {
-                1 => run::<1>(in_group, out_group, frames, sos, None),
-                2 => run::<2>(in_group, out_group, frames, sos, None),
-                3 => run::<3>(in_group, out_group, frames, sos, None),
-                4 => run::<4>(in_group, out_group, frames, sos, None),
-                5 => run::<5>(in_group, out_group, frames, sos, None),
-                6 => run::<6>(in_group, out_group, frames, sos, None),
-                7 => run::<7>(in_group, out_group, frames, sos, None),
-                8 => run::<8>(in_group, out_group, frames, sos, None),
+                1 => run::<1>(in_group, out_group, frames, sos, st),
+                2 => run::<2>(in_group, out_group, frames, sos, st),
+                3 => run::<3>(in_group, out_group, frames, sos, st),
+                4 => run::<4>(in_group, out_group, frames, sos, st),
+                5 => run::<5>(in_group, out_group, frames, sos, st),
+                6 => run::<6>(in_group, out_group, frames, sos, st),
+                7 => run::<7>(in_group, out_group, frames, sos, st),
+                8 => run::<8>(in_group, out_group, frames, sos, st),
                 _ => unreachable!("dispatch_group only routes sos.len() <= 8 here"),
             }
         }
@@ -1677,14 +1679,14 @@ mod avx2_group {
         // SAFETY: forwarding the caller's contract.
         unsafe {
             match sos.len() {
-                1 => run::<1>(in_group, out_group, frames, sos, Some(state)),
-                2 => run::<2>(in_group, out_group, frames, sos, Some(state)),
-                3 => run::<3>(in_group, out_group, frames, sos, Some(state)),
-                4 => run::<4>(in_group, out_group, frames, sos, Some(state)),
-                5 => run::<5>(in_group, out_group, frames, sos, Some(state)),
-                6 => run::<6>(in_group, out_group, frames, sos, Some(state)),
-                7 => run::<7>(in_group, out_group, frames, sos, Some(state)),
-                8 => run::<8>(in_group, out_group, frames, sos, Some(state)),
+                1 => run::<1>(in_group, out_group, frames, sos, state),
+                2 => run::<2>(in_group, out_group, frames, sos, state),
+                3 => run::<3>(in_group, out_group, frames, sos, state),
+                4 => run::<4>(in_group, out_group, frames, sos, state),
+                5 => run::<5>(in_group, out_group, frames, sos, state),
+                6 => run::<6>(in_group, out_group, frames, sos, state),
+                7 => run::<7>(in_group, out_group, frames, sos, state),
+                8 => run::<8>(in_group, out_group, frames, sos, state),
                 _ => unreachable!("filter_group_8rows_stateful only routes sos.len() <= 8"),
             }
         }
@@ -1705,29 +1707,34 @@ mod avx2_group {
         out: &mut [f32],
         frames: usize,
         sos: &[Biquad],
-        state: Option<&mut [f32]>,
+        state: &mut [f32],
     ) {
-        let b0: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].b0));
-        let b1: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].b1));
-        let b2: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].b2));
-        let a1: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].a1));
-        let a2: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].a2));
+        let mut b0 = [_mm256_setzero_ps(); K];
+        let mut b1 = [_mm256_setzero_ps(); K];
+        let mut b2 = [_mm256_setzero_ps(); K];
+        let mut a1 = [_mm256_setzero_ps(); K];
+        let mut a2 = [_mm256_setzero_ps(); K];
+        for k in 0..K {
+            b0[k] = _mm256_set1_ps(sos[k].b0);
+            b1[k] = _mm256_set1_ps(sos[k].b1);
+            b2[k] = _mm256_set1_ps(sos[k].b2);
+            a1[k] = _mm256_set1_ps(sos[k].a1);
+            a2[k] = _mm256_set1_ps(sos[k].a2);
+        }
         let coeffs = (b0, b1, b2, a1, a2);
         let mut s1 = [_mm256_setzero_ps(); K];
         let mut s2 = [_mm256_setzero_ps(); K];
-        if let Some(ref st) = state {
-            for k in 0..K {
-                let mut a = [0.0f32; 8];
-                let mut b = [0.0f32; 8];
-                for r in 0..8 {
-                    a[r] = st[(k * 8 + r) * 2];
-                    b[r] = st[(k * 8 + r) * 2 + 1];
-                }
-                // SAFETY: arrays are 8 f32s; loadu has no alignment requirement.
-                unsafe {
-                    s1[k] = _mm256_loadu_ps(a.as_ptr());
-                    s2[k] = _mm256_loadu_ps(b.as_ptr());
-                }
+        for k in 0..K {
+            let mut a = [0.0f32; 8];
+            let mut b = [0.0f32; 8];
+            for r in 0..8 {
+                a[r] = state[(k * 8 + r) * 2];
+                b[r] = state[(k * 8 + r) * 2 + 1];
+            }
+            // SAFETY: arrays are 8 f32s; loadu has no alignment requirement.
+            unsafe {
+                s1[k] = _mm256_loadu_ps(a.as_ptr());
+                s2[k] = _mm256_loadu_ps(b.as_ptr());
             }
         }
 
@@ -1759,19 +1766,17 @@ mod avx2_group {
             }
             t0 += block;
         }
-        if let Some(st) = state {
-            for k in 0..K {
-                let mut a = [0.0f32; 8];
-                let mut b = [0.0f32; 8];
-                // SAFETY: arrays are 8 f32s; storeu has no alignment requirement.
-                unsafe {
-                    _mm256_storeu_ps(a.as_mut_ptr(), s1[k]);
-                    _mm256_storeu_ps(b.as_mut_ptr(), s2[k]);
-                }
-                for r in 0..8 {
-                    st[(k * 8 + r) * 2] = a[r];
-                    st[(k * 8 + r) * 2 + 1] = b[r];
-                }
+        for k in 0..K {
+            let mut a = [0.0f32; 8];
+            let mut b = [0.0f32; 8];
+            // SAFETY: arrays are 8 f32s; storeu has no alignment requirement.
+            unsafe {
+                _mm256_storeu_ps(a.as_mut_ptr(), s1[k]);
+                _mm256_storeu_ps(b.as_mut_ptr(), s2[k]);
+            }
+            for r in 0..8 {
+                state[(k * 8 + r) * 2] = a[r];
+                state[(k * 8 + r) * 2 + 1] = b[r];
             }
         }
     }
@@ -1803,9 +1808,11 @@ mod avx2_group {
         let src = scratch.as_mut_ptr();
         let mut t = 0usize;
         while t < full {
-            // SAFETY: rows r in 0..8, frames t..t+8 are in bounds (t + 8 <= full <= block <= pitch).
-            let mut v: [__m256; 8] =
-                core::array::from_fn(|r| unsafe { _mm256_loadu_ps(src.add(r * pitch + t)) });
+            let mut v = [_mm256_setzero_ps(); 8];
+            for (r, slot) in v.iter_mut().enumerate() {
+                // SAFETY: rows r in 0..8, frames t..t+8 are in bounds (t + 8 <= full <= block <= pitch).
+                *slot = unsafe { _mm256_loadu_ps(src.add(r * pitch + t)) };
+            }
             // SAFETY: AVX2 verified by the caller; arithmetic intrinsics are register-only.
             unsafe {
                 transpose8x8(&mut v);

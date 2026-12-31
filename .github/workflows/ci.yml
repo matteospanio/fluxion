@@ -241,7 +241,7 @@ jobs:
         run: |
           for %%e in (smoke quickstart) do (
             cl /nologo crates\fluxion-ffi\examples\%%e.c /I crates\fluxion-ffi\include ^
-               target\debug\fluxion_ffi.lib ws2_32.lib userenv.lib ntdll.lib bcrypt.lib advapi32.lib ^
+               target\debug\fluxion_ffi.lib ws2_32.lib userenv.lib ntdll.lib bcrypt.lib advapi32.lib synchronization.lib ^
                /Fe:%%e.exe || exit /b 1
             %%e.exe || exit /b 1
           )
