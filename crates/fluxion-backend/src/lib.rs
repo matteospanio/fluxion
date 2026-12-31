@@ -990,6 +990,8 @@ pub fn sos_filter_batch_into(rows: &[f32], out: &mut [f32], frames: usize, sos: 
 /// Rayon-parallel stateful planar `[C, T]` DF2T SOS cascade (`f32`).
 ///
 /// `state` has section-major layout `[K, C, 2]`; updated in place for streaming continuity.
+/// On `x86_64` with runtime AVX2 and `sos.len() <= 8`, full 8-channel groups run through the
+/// register-transpose AVX2 8×8 kernel (unless `TORCHFX_NO_SIMD` is set to a truthy value).
 pub fn sos_filter_planar_stateful_f32(
     input: &[f32],
     output: &mut [f32],
@@ -1010,6 +1012,96 @@ pub fn sos_filter_planar_stateful_f32(
         return;
     }
     const PAR_MIN_WORK: usize = 16_384;
+
+    #[cfg(target_arch = "x86_64")]
+    let simd_disabled = std::env::var("TORCHFX_NO_SIMD")
+        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+        .unwrap_or(false);
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = !simd_disabled
+        && channels >= 8
+        && k_len <= 8
+        && std::arch::is_x86_feature_detected!("avx2");
+
+    #[cfg(target_arch = "x86_64")]
+    if use_avx2 {
+        let n_groups = channels / 8;
+        let simd_ch = n_groups * 8;
+        let rem = channels - simd_ch;
+
+        let mut grp_states: Vec<Vec<f32>> = (0..n_groups)
+            .map(|g| {
+                let mut st = vec![0.0f32; k_len * 8 * 2];
+                for k in 0..k_len {
+                    let src = (k * channels + g * 8) * 2;
+                    let dst = k * 8 * 2;
+                    st[dst..dst + 16].copy_from_slice(&state[src..src + 16]);
+                }
+                st
+            })
+            .collect();
+
+        let simd_in = &input[..simd_ch * frames];
+        let simd_out = &mut output[..simd_ch * frames];
+        if n_groups > 1 && simd_ch * frames * k_len >= PAR_MIN_WORK {
+            simd_out
+                .par_chunks_mut(8 * frames)
+                .zip(simd_in.par_chunks(8 * frames))
+                .zip(grp_states.par_iter_mut())
+                .for_each(|((out_g, in_g), g_st)| {
+                    // SAFETY: AVX2 verified above; group is 8 rows, sos.len() in 1..=8.
+                    unsafe {
+                        avx2_group::filter_group_8rows_stateful(in_g, out_g, frames, sos, g_st);
+                    }
+                });
+        } else {
+            for (g, g_st) in grp_states.iter_mut().enumerate() {
+                let off = g * 8 * frames;
+                // SAFETY: AVX2 verified above; group is 8 rows, sos.len() in 1..=8.
+                unsafe {
+                    avx2_group::filter_group_8rows_stateful(
+                        &simd_in[off..off + 8 * frames],
+                        &mut simd_out[off..off + 8 * frames],
+                        frames,
+                        sos,
+                        g_st,
+                    );
+                }
+            }
+        }
+
+        for (g, g_st) in grp_states.iter().enumerate() {
+            for k in 0..k_len {
+                let dst = (k * channels + g * 8) * 2;
+                let src = k * 8 * 2;
+                state[dst..dst + 16].copy_from_slice(&g_st[src..src + 16]);
+            }
+        }
+
+        if rem > 0 {
+            let mut rem_st = vec![0.0f32; k_len * rem * 2];
+            for k in 0..k_len {
+                let src = (k * channels + simd_ch) * 2;
+                let dst = k * rem * 2;
+                rem_st[dst..dst + rem * 2].copy_from_slice(&state[src..src + rem * 2]);
+            }
+            fluxion_ops::sos_filter_planar_stateful_f32(
+                &input[simd_ch * frames..],
+                &mut output[simd_ch * frames..],
+                rem,
+                frames,
+                sos,
+                &mut rem_st,
+            );
+            for k in 0..k_len {
+                let dst = (k * channels + simd_ch) * 2;
+                let src = k * rem * 2;
+                state[dst..dst + rem * 2].copy_from_slice(&rem_st[src..src + rem * 2]);
+            }
+        }
+        return;
+    }
+
     if channels > 1 && channels * frames * k_len >= PAR_MIN_WORK {
         // Transpose state [K, C, 2] -> per-channel [C][K*2] for disjoint mutable parallel access.
         let mut ch_states: Vec<Vec<f32>> = (0..channels)
@@ -1093,6 +1185,338 @@ pub fn sos_filter_planar_stateful_f64(
         }
     } else {
         fluxion_ops::sos_filter_planar_stateful_f64(input, output, channels, frames, sos, state);
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` compressor (`f32`).
+pub fn compressor_planar_stateful_f32(
+    input: &[f32],
+    output: &mut [f32],
+    state: &mut [f32],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::CompressorParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(state.par_chunks_mut(3))
+            .for_each(|((out_row, in_row), st)| {
+                fluxion_ops::compressor_planar_stateful_f32(in_row, out_row, st, 1, frames, p);
+            });
+    } else {
+        fluxion_ops::compressor_planar_stateful_f32(input, output, state, channels, frames, p);
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` compressor (`f64`).
+pub fn compressor_planar_stateful_f64(
+    input: &[f64],
+    output: &mut [f64],
+    state: &mut [f64],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::CompressorParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(state.par_chunks_mut(3))
+            .for_each(|((out_row, in_row), st)| {
+                fluxion_ops::compressor_planar_stateful_f64(in_row, out_row, st, 1, frames, p);
+            });
+    } else {
+        fluxion_ops::compressor_planar_stateful_f64(input, output, state, channels, frames, p);
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` downward expander (`f32`).
+pub fn expander_planar_stateful_f32(
+    input: &[f32],
+    output: &mut [f32],
+    state: &mut [f32],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::ExpanderParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(state.par_chunks_mut(3))
+            .for_each(|((out_row, in_row), st)| {
+                fluxion_ops::expander_planar_stateful_f32(in_row, out_row, st, 1, frames, p);
+            });
+    } else {
+        fluxion_ops::expander_planar_stateful_f32(input, output, state, channels, frames, p);
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` downward expander (`f64`).
+pub fn expander_planar_stateful_f64(
+    input: &[f64],
+    output: &mut [f64],
+    state: &mut [f64],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::ExpanderParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(state.par_chunks_mut(3))
+            .for_each(|((out_row, in_row), st)| {
+                fluxion_ops::expander_planar_stateful_f64(in_row, out_row, st, 1, frames, p);
+            });
+    } else {
+        fluxion_ops::expander_planar_stateful_f64(input, output, state, channels, frames, p);
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` look-ahead brick-wall limiter (`f32`).
+pub fn limiter_planar_stateful_f32(
+    input: &[f32],
+    peak_env: Option<&[f32]>,
+    output: &mut [f32],
+    state: &mut [f32],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::LimiterParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        if let Some(pe) = peak_env {
+            output
+                .par_chunks_mut(frames)
+                .zip(input.par_chunks(frames))
+                .zip(pe.par_chunks(frames))
+                .zip(state.par_chunks_mut(1))
+                .for_each(|(((out_row, in_row), pe_row), st)| {
+                    fluxion_ops::limiter_planar_stateful_f32(
+                        in_row,
+                        Some(pe_row),
+                        out_row,
+                        st,
+                        1,
+                        frames,
+                        p,
+                    );
+                });
+        } else {
+            output
+                .par_chunks_mut(frames)
+                .zip(input.par_chunks(frames))
+                .zip(state.par_chunks_mut(1))
+                .for_each(|((out_row, in_row), st)| {
+                    fluxion_ops::limiter_planar_stateful_f32(
+                        in_row, None, out_row, st, 1, frames, p,
+                    );
+                });
+        }
+    } else {
+        fluxion_ops::limiter_planar_stateful_f32(
+            input, peak_env, output, state, channels, frames, p,
+        );
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` look-ahead brick-wall limiter (`f64`).
+pub fn limiter_planar_stateful_f64(
+    input: &[f64],
+    peak_env: Option<&[f64]>,
+    output: &mut [f64],
+    state: &mut [f64],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::LimiterParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        if let Some(pe) = peak_env {
+            output
+                .par_chunks_mut(frames)
+                .zip(input.par_chunks(frames))
+                .zip(pe.par_chunks(frames))
+                .zip(state.par_chunks_mut(1))
+                .for_each(|(((out_row, in_row), pe_row), st)| {
+                    fluxion_ops::limiter_planar_stateful_f64(
+                        in_row,
+                        Some(pe_row),
+                        out_row,
+                        st,
+                        1,
+                        frames,
+                        p,
+                    );
+                });
+        } else {
+            output
+                .par_chunks_mut(frames)
+                .zip(input.par_chunks(frames))
+                .zip(state.par_chunks_mut(1))
+                .for_each(|((out_row, in_row), st)| {
+                    fluxion_ops::limiter_planar_stateful_f64(
+                        in_row, None, out_row, st, 1, frames, p,
+                    );
+                });
+        }
+    } else {
+        fluxion_ops::limiter_planar_stateful_f64(
+            input, peak_env, output, state, channels, frames, p,
+        );
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` Freeverb reverb (`f32`).
+#[allow(clippy::too_many_arguments)]
+pub fn reverb_planar_stateful_f32(
+    input: &[f32],
+    output: &mut [f32],
+    scratch: &mut [f32],
+    fstore: &mut [f32],
+    idx: &mut [i32],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::ReverbParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    let dims = fluxion_ops::compute_reverb_dims(p.fs);
+    let n_idx = fluxion_ops::REVERB_NUM_COMBS + fluxion_ops::REVERB_NUM_ALLPASS;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(scratch.par_chunks_mut(dims.total))
+            .zip(fstore.par_chunks_mut(fluxion_ops::REVERB_NUM_COMBS))
+            .zip(idx.par_chunks_mut(n_idx))
+            .for_each(|((((out_row, in_row), sc_row), fs_row), ix_row)| {
+                fluxion_ops::reverb_planar_stateful_f32(
+                    in_row, out_row, sc_row, fs_row, ix_row, 1, frames, p,
+                );
+            });
+    } else {
+        fluxion_ops::reverb_planar_stateful_f32(
+            input, output, scratch, fstore, idx, channels, frames, p,
+        );
+    }
+}
+
+/// Rayon-parallel stateful planar `[C, T]` Freeverb reverb (`f64`).
+#[allow(clippy::too_many_arguments)]
+pub fn reverb_planar_stateful_f64(
+    input: &[f64],
+    output: &mut [f64],
+    scratch: &mut [f64],
+    fstore: &mut [f64],
+    idx: &mut [i32],
+    channels: usize,
+    frames: usize,
+    p: &fluxion_ops::ReverbParams,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    let dims = fluxion_ops::compute_reverb_dims(p.fs);
+    let n_idx = fluxion_ops::REVERB_NUM_COMBS + fluxion_ops::REVERB_NUM_ALLPASS;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .zip(scratch.par_chunks_mut(dims.total))
+            .zip(fstore.par_chunks_mut(fluxion_ops::REVERB_NUM_COMBS))
+            .zip(idx.par_chunks_mut(n_idx))
+            .for_each(|((((out_row, in_row), sc_row), fs_row), ix_row)| {
+                fluxion_ops::reverb_planar_stateful_f64(
+                    in_row, out_row, sc_row, fs_row, ix_row, 1, frames, p,
+                );
+            });
+    } else {
+        fluxion_ops::reverb_planar_stateful_f64(
+            input, output, scratch, fstore, idx, channels, frames, p,
+        );
+    }
+}
+
+/// Rayon-parallel planar `[C, T]` feed-forward delay line (`f32`).
+pub fn delay_line_planar_f32(
+    input: &[f32],
+    output: &mut [f32],
+    channels: usize,
+    frames: usize,
+    delay_samples: usize,
+    decay: f64,
+    mix: f64,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .for_each(|(out_row, in_row)| {
+                fluxion_ops::delay_line_planar_f32(
+                    in_row,
+                    out_row,
+                    1,
+                    frames,
+                    delay_samples,
+                    decay,
+                    mix,
+                );
+            });
+    } else {
+        fluxion_ops::delay_line_planar_f32(
+            input,
+            output,
+            channels,
+            frames,
+            delay_samples,
+            decay,
+            mix,
+        );
+    }
+}
+
+/// Rayon-parallel planar `[C, T]` feed-forward delay line (`f64`).
+pub fn delay_line_planar_f64(
+    input: &[f64],
+    output: &mut [f64],
+    channels: usize,
+    frames: usize,
+    delay_samples: usize,
+    decay: f64,
+    mix: f64,
+) {
+    const PAR_MIN_WORK: usize = 16_384;
+    if channels > 1 && channels * frames >= PAR_MIN_WORK {
+        output
+            .par_chunks_mut(frames)
+            .zip(input.par_chunks(frames))
+            .for_each(|(out_row, in_row)| {
+                fluxion_ops::delay_line_planar_f64(
+                    in_row,
+                    out_row,
+                    1,
+                    frames,
+                    delay_samples,
+                    decay,
+                    mix,
+                );
+            });
+    } else {
+        fluxion_ops::delay_line_planar_f64(
+            input,
+            output,
+            channels,
+            frames,
+            delay_samples,
+            decay,
+            mix,
+        );
     }
 }
 
@@ -1220,15 +1644,48 @@ mod avx2_group {
         // SAFETY: forwarding the caller's contract (AVX2 verified, exact 8-row group).
         unsafe {
             match sos.len() {
-                1 => run::<1>(in_group, out_group, frames, sos),
-                2 => run::<2>(in_group, out_group, frames, sos),
-                3 => run::<3>(in_group, out_group, frames, sos),
-                4 => run::<4>(in_group, out_group, frames, sos),
-                5 => run::<5>(in_group, out_group, frames, sos),
-                6 => run::<6>(in_group, out_group, frames, sos),
-                7 => run::<7>(in_group, out_group, frames, sos),
-                8 => run::<8>(in_group, out_group, frames, sos),
+                1 => run::<1>(in_group, out_group, frames, sos, None),
+                2 => run::<2>(in_group, out_group, frames, sos, None),
+                3 => run::<3>(in_group, out_group, frames, sos, None),
+                4 => run::<4>(in_group, out_group, frames, sos, None),
+                5 => run::<5>(in_group, out_group, frames, sos, None),
+                6 => run::<6>(in_group, out_group, frames, sos, None),
+                7 => run::<7>(in_group, out_group, frames, sos, None),
+                8 => run::<8>(in_group, out_group, frames, sos, None),
                 _ => unreachable!("dispatch_group only routes sos.len() <= 8 here"),
+            }
+        }
+    }
+
+    /// Stateful variant of [`filter_group_8rows`]: loads initial DF2T state from `state`
+    /// (`[K, 8, 2]` section-major) and stores final state back on completion.
+    ///
+    /// # Safety
+    /// Caller must have verified AVX2 support; `in_group`/`out_group` must be `8 * frames` long,
+    /// `sos.len()` must be in `1..=8`, and `state.len()` must be `sos.len() * 8 * 2`.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn filter_group_8rows_stateful(
+        in_group: &[f32],
+        out_group: &mut [f32],
+        frames: usize,
+        sos: &[Biquad],
+        state: &mut [f32],
+    ) {
+        debug_assert_eq!(in_group.len(), 8 * frames);
+        debug_assert_eq!(out_group.len(), 8 * frames);
+        debug_assert_eq!(state.len(), sos.len() * 8 * 2);
+        // SAFETY: forwarding the caller's contract.
+        unsafe {
+            match sos.len() {
+                1 => run::<1>(in_group, out_group, frames, sos, Some(state)),
+                2 => run::<2>(in_group, out_group, frames, sos, Some(state)),
+                3 => run::<3>(in_group, out_group, frames, sos, Some(state)),
+                4 => run::<4>(in_group, out_group, frames, sos, Some(state)),
+                5 => run::<5>(in_group, out_group, frames, sos, Some(state)),
+                6 => run::<6>(in_group, out_group, frames, sos, Some(state)),
+                7 => run::<7>(in_group, out_group, frames, sos, Some(state)),
+                8 => run::<8>(in_group, out_group, frames, sos, Some(state)),
+                _ => unreachable!("filter_group_8rows_stateful only routes sos.len() <= 8"),
             }
         }
     }
@@ -1243,7 +1700,13 @@ mod avx2_group {
     const PITCH_PAD: usize = 16;
 
     #[target_feature(enable = "avx2")]
-    unsafe fn run<const K: usize>(input: &[f32], out: &mut [f32], frames: usize, sos: &[Biquad]) {
+    unsafe fn run<const K: usize>(
+        input: &[f32],
+        out: &mut [f32],
+        frames: usize,
+        sos: &[Biquad],
+        state: Option<&mut [f32]>,
+    ) {
         let b0: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].b0));
         let b1: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].b1));
         let b2: [__m256; K] = core::array::from_fn(|k| _mm256_set1_ps(sos[k].b2));
@@ -1252,6 +1715,21 @@ mod avx2_group {
         let coeffs = (b0, b1, b2, a1, a2);
         let mut s1 = [_mm256_setzero_ps(); K];
         let mut s2 = [_mm256_setzero_ps(); K];
+        if let Some(ref st) = state {
+            for k in 0..K {
+                let mut a = [0.0f32; 8];
+                let mut b = [0.0f32; 8];
+                for r in 0..8 {
+                    a[r] = st[(k * 8 + r) * 2];
+                    b[r] = st[(k * 8 + r) * 2 + 1];
+                }
+                // SAFETY: arrays are 8 f32s; loadu has no alignment requirement.
+                unsafe {
+                    s1[k] = _mm256_loadu_ps(a.as_ptr());
+                    s2[k] = _mm256_loadu_ps(b.as_ptr());
+                }
+            }
+        }
 
         // Bounce each time block through a small padded-pitch scratch: the gathers
         // and scatters are sequential per-row memcpys (no simultaneous strided
@@ -1280,6 +1758,21 @@ mod avx2_group {
                     .copy_from_slice(&scratch[r * pitch..r * pitch + block]);
             }
             t0 += block;
+        }
+        if let Some(st) = state {
+            for k in 0..K {
+                let mut a = [0.0f32; 8];
+                let mut b = [0.0f32; 8];
+                // SAFETY: arrays are 8 f32s; storeu has no alignment requirement.
+                unsafe {
+                    _mm256_storeu_ps(a.as_mut_ptr(), s1[k]);
+                    _mm256_storeu_ps(b.as_mut_ptr(), s2[k]);
+                }
+                for r in 0..8 {
+                    st[(k * 8 + r) * 2] = a[r];
+                    st[(k * 8 + r) * 2 + 1] = b[r];
+                }
+            }
         }
     }
 
