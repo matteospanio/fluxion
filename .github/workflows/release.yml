@@ -51,18 +51,26 @@ jobs:
             target: x86_64
           - os: windows-latest     # Windows x64
             target: x64
+            rust: "1.100.1"        # rustc 1.101.0 hits Win64 MIR SSA ICE on fluxion-dsp-backend --release
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@1.100.1
+        if: matrix.rust != ''
+      - name: Override rust-toolchain.toml on Windows (avoid rustc 1.101.0 Win64 ICE)
+        if: matrix.rust != ''
+        shell: bash
+        run: echo "RUSTUP_TOOLCHAIN=${{ matrix.rust }}" >> "$GITHUB_ENV"
       # One abi3 wheel (cp310-abi3) covers CPython 3.10+; pin the build interpreter to 3.12 since
       # PyO3 0.22 doesn't support 3.14 (the runners' default).
       - uses: PyO3/maturin-action@v1
         with:
           command: build
           target: ${{ matrix.target }}
+          rust-toolchain: ${{ matrix.rust || 'stable' }}
           args: --release -m crates/fluxion-py/Cargo.toml --out dist --interpreter 3.12
           manylinux: ${{ matrix.manylinux || 'auto' }}
       - uses: actions/upload-artifact@v4
