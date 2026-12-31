@@ -136,6 +136,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.os != 'Windows'
+      - uses: dtolnay/rust-toolchain@1.100.1
+        if: runner.os == 'Windows'
+      - name: Override rust-toolchain.toml on Windows (avoid rustc 1.101.0 Win64 ICE)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           # Pinned: PyO3 0.22 does not support 3.14, which is the runners' default. One
@@ -241,7 +248,7 @@ jobs:
         run: |
           for %%e in (smoke quickstart) do (
             cl /nologo crates\fluxion-ffi\examples\%%e.c /I crates\fluxion-ffi\include ^
-               target\debug\fluxion_ffi.lib ws2_32.lib userenv.lib ntdll.lib bcrypt.lib advapi32.lib ^
+               target\debug\fluxion_ffi.lib ws2_32.lib userenv.lib ntdll.lib bcrypt.lib advapi32.lib synchronization.lib ^
                /Fe:%%e.exe || exit /b 1
             %%e.exe || exit /b 1
           )

@@ -1200,9 +1200,9 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
 name = "chacha20"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d524456ba66e72eb8b115ff89e01e497f8e6d11d78b70b1aa13c0fbd97540a81"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fluxion-dsp-autodiff",
  "fluxion-dsp-backend",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-autodiff"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "burn",
  "burn-cubecl",
@@ -2649,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-backend"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "cubecl",
@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "fluxion-dsp",
@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-io"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arrow",
  "fluxion-dsp-core",
@@ -2698,7 +2698,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-ops"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "fluxion-dsp-core",
@@ -2707,7 +2707,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-rt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "fluxion-dsp-core",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-ffi"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fluxion-dsp-backend",
  "fluxion-dsp-core",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "console_error_panic_hook",
  "fluxion-dsp",
@@ -4564,9 +4564,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -5369,9 +5369,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
@@ -5502,9 +5502,9 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5fe4ccb98d9c292d56fec89a5e07da7fc4cf0dc11e156b41793132775d3e591"
+checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 dependencies = [
  "lock_api",
  "portable-atomic",

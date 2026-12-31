@@ -1,6 +1,6 @@
 {
   "name": "@matteospanio/fluxion-dsp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Differentiable, cross-vendor audio DSP in the browser — the same engine as the Rust library, the CLI and the Python package.",
   "type": "module",
   "main": "./index.mjs",

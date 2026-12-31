@@ -30,6 +30,7 @@ pub mod rbj;
 pub mod resample;
 pub mod reverb;
 pub mod stability;
+pub mod stateful;
 pub mod stretch;
 pub mod transform;
 pub mod varispeed;
@@ -51,8 +52,9 @@ pub use fir::{
 pub use follower::{Detector, Follower, envelope};
 pub use gate::{Gate, gate, gate_keyed};
 pub use iir::{
-    Biquad, BiquadGrad, Sos, biquad_forward, biquad_vjp, butterworth_highpass, butterworth_lowpass,
-    sos_filter, sos_filter_in_place, sos_filter_interleaved, sos_filter_interleaved_chunk,
+    Biquad, Biquad64, BiquadGrad, Sos, biquad_forward, biquad_vjp, butterworth_highpass,
+    butterworth_lowpass, sos_filter, sos_filter_in_place, sos_filter_interleaved,
+    sos_filter_interleaved_chunk, sos_filter_planar_stateful_f32, sos_filter_planar_stateful_f64,
     sos_input_grad, sos_is_stable, sos_magnitude, sos_vjp,
 };
 pub use loudness::{
@@ -62,10 +64,17 @@ pub use loudness::{
 pub use modulation::{Chorus, Flanger, Lfo, Phaser, chorus, flanger, phaser};
 pub use rbj::{allpass, bandpass, high_shelf, low_shelf, notch, peaking};
 pub use resample::{Quality, Resampler};
-pub use reverb::reverb;
+pub use reverb::{reverb, reverb_with_fs};
 pub use stability::{
     Certificate, Verdict, certify_biquad, certify_sos, project_stable, project_stable_flat,
     small_gain_certify,
+};
+pub use stateful::{
+    CompressorParams, ExpanderParams, LimiterParams, REVERB_NUM_ALLPASS, REVERB_NUM_COMBS,
+    ReverbDims, ReverbParams, compressor_planar_stateful_f32, compressor_planar_stateful_f64,
+    compute_reverb_dims, delay_line_planar_f32, delay_line_planar_f64,
+    expander_planar_stateful_f32, expander_planar_stateful_f64, limiter_planar_stateful_f32,
+    limiter_planar_stateful_f64, reverb_planar_stateful_f32, reverb_planar_stateful_f64,
 };
 pub use stretch::{pitch_shift, time_stretch};
 pub use varispeed::Varispeed;

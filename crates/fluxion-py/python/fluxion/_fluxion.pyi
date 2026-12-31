@@ -1,9 +1,11 @@
 """Type stubs for the compiled `fluxion._fluxion` extension."""
 
-from numpy import float32
+from numpy import float32, float64, int32
 from numpy.typing import NDArray
 
 F32 = NDArray[float32]
+F64 = NDArray[float64]
+I32 = NDArray[int32]
 
 class Chain:
     """A lazy effect chain (a DSP graph). Compose with ``|``/``+``, apply by calling it.
@@ -130,7 +132,7 @@ class RtChain:
     """
 
     @staticmethod
-    def from_chain(chain: Chain, fs: int, max_block: int = 4096) -> RtChain:
+    def from_chain(chain: Chain, fs: int, max_block: int = 4096, channels: int = 1) -> RtChain:
         """Lower ``chain`` at sample rate ``fs`` for blocks up to ``max_block`` samples.
 
         Certifies stability (an ``unstable`` chain raises ``ValueError``) and rejects chains
@@ -139,13 +141,16 @@ class RtChain:
         """
         ...
     @staticmethod
-    def from_sections(sections: F32, max_block: int = 4096) -> RtChain:
+    def from_sections(sections: F32, max_block: int = 4096, channels: int = 1) -> RtChain:
         """A realtime executor from already-designed ``(n_sections, 5)`` ``[b0,b1,b2,a1,a2]``
         coefficients (e.g. from ``import_state_dict``); ``fs`` is ``None``."""
         ...
     def process(self, input: F32, output: F32) -> None:
         """Filter one block: both 1-D float32 C-contiguous arrays, same length ≤ ``max_block``,
         distinct. State is carried across calls; the call is allocation-free."""
+        ...
+    def process_planar(self, input: F32, output: F32) -> None:
+        """Filter one multichannel block: both 2-D ``(channels, frames)`` float32 C-contiguous."""
         ...
     def set_coeffs(self, node: int, sections: F32, fade_samples: int = 0) -> None:
         """Crossfade the ``node``-th filter (depth-first) to a new ``(n_sections, 5)`` cascade.
@@ -188,6 +193,109 @@ def echo(seconds: float, feedback: float, wet: float) -> Chain: ...
 def fir(taps: list[float]) -> Chain: ...
 def sos_forward(x: F32, coeffs: F32) -> F32: ...
 def sos_backward(grad_out: F32, x: F32, coeffs: F32) -> tuple[F32, F32]: ...
+def sos_forward_stateful_f32(
+    x: F32, sos: F32, state: F32 | None = None
+) -> tuple[F32, F32]: ...
+def sos_forward_stateful_f64(
+    x: F64, sos: F64, state: F64 | None = None
+) -> tuple[F64, F64]: ...
+def compressor_forward_stateful_f32(
+    x: F32,
+    threshold_db: float,
+    inv_ratio: float,
+    knee_db: float,
+    makeup_db: float,
+    attack_coeff: float,
+    release_coeff: float,
+    rms_coeff: float,
+    detector: int,
+    state: F32 | None = None,
+) -> tuple[F32, F32]: ...
+def compressor_forward_stateful_f64(
+    x: F64,
+    threshold_db: float,
+    inv_ratio: float,
+    knee_db: float,
+    makeup_db: float,
+    attack_coeff: float,
+    release_coeff: float,
+    rms_coeff: float,
+    detector: int,
+    state: F64 | None = None,
+) -> tuple[F64, F64]: ...
+def expander_forward_stateful_f32(
+    x: F32,
+    threshold_db: float,
+    slope: float,
+    knee_db: float,
+    floor_db: float,
+    attack_coeff: float,
+    release_coeff: float,
+    rms_coeff: float,
+    detector: int,
+    state: F32 | None = None,
+) -> tuple[F32, F32]: ...
+def expander_forward_stateful_f64(
+    x: F64,
+    threshold_db: float,
+    slope: float,
+    knee_db: float,
+    floor_db: float,
+    attack_coeff: float,
+    release_coeff: float,
+    rms_coeff: float,
+    detector: int,
+    state: F64 | None = None,
+) -> tuple[F64, F64]: ...
+def limiter_forward_stateful_f32(
+    x: F32,
+    peak_env: F32 | None,
+    threshold_lin: float,
+    attack_coeff: float,
+    release_coeff: float,
+    state: F32 | None = None,
+    lookahead_samples: int = 0,
+) -> tuple[F32, F32]: ...
+def limiter_forward_stateful_f64(
+    x: F64,
+    peak_env: F64 | None,
+    threshold_lin: float,
+    attack_coeff: float,
+    release_coeff: float,
+    state: F64 | None = None,
+    lookahead_samples: int = 0,
+) -> tuple[F64, F64]: ...
+def reverb_forward_stateful_f32(
+    x: F32,
+    fs: int,
+    feedback: float,
+    damp: float,
+    input_gain: float,
+    allpass_fb: float,
+    wet: float,
+    dry: float,
+    scratch: F32 | None = None,
+    fstore: F32 | None = None,
+    idx: I32 | None = None,
+) -> tuple[F32, F32, F32, I32]: ...
+def reverb_forward_stateful_f64(
+    x: F64,
+    fs: int,
+    feedback: float,
+    damp: float,
+    input_gain: float,
+    allpass_fb: float,
+    wet: float,
+    dry: float,
+    scratch: F64 | None = None,
+    fstore: F64 | None = None,
+    idx: I32 | None = None,
+) -> tuple[F64, F64, F64, I32]: ...
+def delay_line_forward_f32(x: F32, delay_samples: int, decay: float, mix: float) -> F32: ...
+def delay_line_forward_f64(x: F64, delay_samples: int, decay: float, mix: float) -> F64: ...
+def certify_sos(sos: F32) -> tuple[str, float]: ...
+def load_fxg(path: str) -> Chain: ...
+def time_stretch(data: F32, fs: int, ratio: float) -> F32: ...
 
 # Checkpoint import (FLAMO / torchfx DDSP): state-dict of named arrays -> certified
 # (n_sections, 5) [b0,b1,b2,a1,a2] rows + stability verdict/margin + embedded fs (if any).

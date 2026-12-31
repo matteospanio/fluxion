@@ -1134,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-backend"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cubecl",
  "fluxion-dsp-core",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1153,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-io"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fluxion-dsp-core",
  "hound",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-ops"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fluxion-dsp-core",
  "rustfft",
@@ -1171,7 +1171,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-rt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fluxion-dsp-core",
  "fluxion-dsp-ops",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-py"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fluxion-dsp-backend",
  "fluxion-dsp-core",
@@ -2953,9 +2953,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",

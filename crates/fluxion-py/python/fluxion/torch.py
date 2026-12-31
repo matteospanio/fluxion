@@ -25,18 +25,27 @@ def _np(t: "torch.Tensor") -> np.ndarray:
 class _SosFilter(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: "torch.Tensor", coeffs: "torch.Tensor") -> "torch.Tensor":
-        ctx.save_for_backward(x, coeffs)
-        y = sos_forward(_np(x), _np(coeffs))
-        return torch.from_numpy(y).to(x.device, x.dtype)
+        ctx.x_shape = x.shape
+        x_flat = x if x.ndim <= 2 else x.reshape(-1, x.shape[-1])
+        ctx.save_for_backward(x_flat, coeffs)
+        y = sos_forward(_np(x_flat), _np(coeffs))
+        return torch.from_numpy(y).to(x.device, x.dtype).reshape(ctx.x_shape)
 
     @staticmethod
     def backward(ctx, grad_out: "torch.Tensor"):
-        x, coeffs = ctx.saved_tensors
-        gx, gc = sos_backward(_np(grad_out), _np(x), _np(coeffs))
-        return (
-            torch.from_numpy(gx).to(x.device, x.dtype),
-            torch.from_numpy(gc).to(coeffs.device, coeffs.dtype),
+        need_x, need_c = ctx.needs_input_grad
+        if not (need_x or need_c):
+            return None, None
+        x_flat, coeffs = ctx.saved_tensors
+        g_flat = grad_out if grad_out.ndim <= 2 else grad_out.reshape(-1, grad_out.shape[-1])
+        gx, gc = sos_backward(_np(g_flat), _np(x_flat), _np(coeffs))
+        grad_x = (
+            torch.from_numpy(gx).to(x_flat.device, x_flat.dtype).reshape(ctx.x_shape)
+            if need_x
+            else None
         )
+        grad_c = torch.from_numpy(gc).to(coeffs.device, coeffs.dtype) if need_c else None
+        return grad_x, grad_c
 
 
 def sos_filter(x: "torch.Tensor", coeffs: "torch.Tensor") -> "torch.Tensor":
