@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fluxion-dsp-autodiff",
  "fluxion-dsp-backend",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-autodiff"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "burn",
  "burn-cubecl",
@@ -2649,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-backend"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "criterion",
  "cubecl",
@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "fluxion-dsp",
@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-cuda"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fluxion-dsp-ops",
  "libc",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-io"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arrow",
  "fluxion-dsp-core",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-ops"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "criterion",
  "fluxion-dsp-core",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-rt"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "fluxion-dsp-core",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-ffi"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fluxion-dsp-backend",
  "fluxion-dsp-core",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-wasm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "console_error_panic_hook",
  "fluxion-dsp",

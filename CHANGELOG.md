@@ -20,6 +20,29 @@ All notable changes to fluxion are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+### Added
+
+- **Framework-agnostic CUDA backend (`fluxion-dsp-cuda`)**: new workspace crate embedding
+  forward-compatible `compute_75` PTX (`kernels/dsp_kernels.cu` + `dsp_kernels.ptx`, compiled via
+  `scripts/compile-cuda-ptx.sh`) and dynamically loading the NVIDIA CUDA Driver API
+  (`libcuda.so.1` on Unix, `nvcuda.dll` on Windows) at runtime with zero `libtorch`, `libcudart`,
+  or build-time `nvcc` dependencies.
+- **24 CUDA DSP kernels (`f32` and `f64`)**: fused all-`K`-sections sequential DF2T SOS,
+  single-pass decoupled-look-back DF2T parallel prefix scan, 3-phase Blelloch DF2T oracle scan,
+  feed-forward delay line, decoupled peak/RMS compressor and downward expander/gate, brick-wall
+  limiter, and Freeverb-style reverb (`CudaReverbDims` ABI-matched struct).
+- **CUDA Graph-safe per-context kernel cache**: JIT-loads the PTX module and resolves all 24
+  `CUfunction` handles once per `CUcontext` on warmup; subsequent launches issue only
+  `cuCtxGetCurrent` + `cuLaunchKernel` with zero driver state mutation or allocations.
+- **Python CUDA Driver API bindings (`fluxion._fluxion`)**: GIL-releasing raw-pointer launchers
+  (`cuda_sos_sequential_{f32,f64}`, `cuda_sos_cascade_scan_{f32,f64}`,
+  `cuda_sos_cascade_oracle_{f32,f64}`, `cuda_delay_line_{f32,f64}`, `cuda_compressor_{f32,f64}`,
+  `cuda_expander_{f32,f64}`, `cuda_limiter_{f32,f64}`, `cuda_reverb_{f32,f64}`),
+  `reverb_scratch_len(fs)`, and `fluxion.cuda_driver_available()` — enabling a single `abi3`
+  wheel on PyPI to serve both CPU and CUDA 11/12/13 GPUs.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added
@@ -646,7 +669,8 @@ WebAssembly build and the browser chain API (roadmap W1–W2).
 
 - Pre-1.0: the public Rust/Python API and the `.fxg` on-disk format are not yet stable.
 
-[Unreleased]: https://github.com/matteospanio/fluxion/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/matteospanio/fluxion/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/matteospanio/fluxion/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/matteospanio/fluxion/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/matteospanio/fluxion/compare/7e01854...v0.3.0
 [0.2.0]: https://github.com/matteospanio/fluxion/tree/7e01854

@@ -15,7 +15,7 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-fluxion-ops = { package = "fluxion-dsp-ops", path = "../fluxion-ops", version = "0.4.0" }
+fluxion-ops = { package = "fluxion-dsp-ops", path = "../fluxion-ops", version = "0.5.0" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
