@@ -154,7 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           version=${GITHUB_REF_NAME#v}
-          for crate in fluxion-dsp-core fluxion-dsp-ops fluxion-dsp-io fluxion-dsp-rt \
+          for crate in fluxion-dsp-core fluxion-dsp-ops fluxion-dsp-cuda fluxion-dsp-io fluxion-dsp-rt \
                        fluxion-dsp-backend fluxion-dsp-autodiff fluxion-dsp fluxion-dsp-cli; do
             if curl -fsS -o /dev/null -A "fluxion-release (github.com/matteospanio/fluxion)" \
                 "https://crates.io/api/v1/crates/$crate/$version"; then

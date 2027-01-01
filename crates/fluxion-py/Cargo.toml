@@ -31,6 +31,7 @@ pyo3 = { version = "0.22", features = ["extension-module", "abi3-py310"] }
 numpy = "0.22"
 fluxion-core = { package = "fluxion-dsp-core", path = "../fluxion-core", version = "0.4.0" }
 fluxion-ops = { package = "fluxion-dsp-ops", path = "../fluxion-ops", version = "0.4.0" }
+fluxion-cuda = { package = "fluxion-dsp-cuda", path = "../fluxion-cuda", version = "0.4.0" }
 fluxion-backend = { package = "fluxion-dsp-backend", path = "../fluxion-backend", version = "0.4.0" }
 # Realtime executor for the streaming RtChain bindings (RtGraph / SosStream; no cpal — audio I/O
 # stays on the Python side, e.g. sounddevice).

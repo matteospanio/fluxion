@@ -2684,6 +2684,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fluxion-dsp-cuda"
+version = "0.4.0"
+dependencies = [
+ "fluxion-dsp-ops",
+ "libc",
+]
+
+[[package]]
 name = "fluxion-dsp-io"
 version = "0.4.0"
 dependencies = [
