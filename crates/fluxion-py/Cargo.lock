@@ -1134,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-backend"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cubecl",
  "fluxion-dsp-core",
@@ -1145,15 +1145,23 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
 ]
 
 [[package]]
+name = "fluxion-dsp-cuda"
+version = "0.5.0"
+dependencies = [
+ "fluxion-dsp-ops",
+ "libc",
+]
+
+[[package]]
 name = "fluxion-dsp-io"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fluxion-dsp-core",
  "hound",
@@ -1163,7 +1171,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-ops"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fluxion-dsp-core",
  "rustfft",
@@ -1171,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "fluxion-dsp-rt"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fluxion-dsp-core",
  "fluxion-dsp-ops",
@@ -1179,10 +1187,11 @@ dependencies = [
 
 [[package]]
 name = "fluxion-py"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fluxion-dsp-backend",
  "fluxion-dsp-core",
+ "fluxion-dsp-cuda",
  "fluxion-dsp-io",
  "fluxion-dsp-ops",
  "fluxion-dsp-rt",

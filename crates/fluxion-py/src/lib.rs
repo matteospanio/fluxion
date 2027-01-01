@@ -16,7 +16,7 @@
 )]
 
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyUntypedArrayMethods};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -1869,6 +1869,635 @@ fn save_biquad_fxg(
     Ok((cert.verdict.to_string(), cert.margin))
 }
 
+fn cuda_err(e: fluxion_cuda::CudaError) -> PyErr {
+    match e {
+        fluxion_cuda::CudaError::InvalidArgument(msg) => PyValueError::new_err(msg),
+        other => PyRuntimeError::new_err(other.to_string()),
+    }
+}
+
+/// Returns `true` if the NVIDIA CUDA Driver API (`libcuda.so.1` / `nvcuda.dll`) is loadable and at
+/// least one CUDA device is present on this host.
+#[pyfunction]
+fn cuda_driver_available() -> bool {
+    fluxion_cuda::cuda_driver_available()
+}
+
+/// Return the per-channel Freeverb scratch buffer length (in elements) for sample rate `fs`.
+#[pyfunction]
+fn reverb_scratch_len(fs: u32) -> PyResult<usize> {
+    if fs == 0 {
+        return Err(PyValueError::new_err("fs must be positive"));
+    }
+    Ok(fluxion_cuda::reverb_scratch_len(fs))
+}
+
+/// Fused all-`K`-sections sequential DF2T SOS kernel on CUDA (`f32`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_sos_sequential_f32(
+    py: Python<'_>,
+    x_ptr: u64,
+    sos_dev_ptr: u64,
+    state_ptr: u64,
+    y_ptr: u64,
+    k_sections: usize,
+    channels: usize,
+    frames: usize,
+    stream: u64,
+) -> PyResult<()> {
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::sos_sequential_f32(
+            x_ptr,
+            sos_dev_ptr,
+            state_ptr,
+            y_ptr,
+            k_sections,
+            channels,
+            frames,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Fused all-`K`-sections sequential DF2T SOS kernel on CUDA (`f64`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_sos_sequential_f64(
+    py: Python<'_>,
+    x_ptr: u64,
+    sos_dev_ptr: u64,
+    state_ptr: u64,
+    y_ptr: u64,
+    k_sections: usize,
+    channels: usize,
+    frames: usize,
+    stream: u64,
+) -> PyResult<()> {
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::sos_sequential_f64(
+            x_ptr,
+            sos_dev_ptr,
+            state_ptr,
+            y_ptr,
+            k_sections,
+            channels,
+            frames,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Single-pass decoupled-look-back DF2T parallel scan over all `K` sections on CUDA (`f32`).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_sos_cascade_scan_f32(
+    py: Python<'_>,
+    x_ptr: u64,
+    sos_cpu: &Bound<'_, PyAny>,
+    state_ptr: u64,
+    y_a_ptr: u64,
+    y_b_ptr: u64,
+    next_state_ptr: u64,
+    status_ptr: u64,
+    aggregate_ptr: u64,
+    prefix_ptr: u64,
+    tile_counter_ptr: u64,
+    channels: usize,
+    frames: usize,
+    stream: u64,
+) -> PyResult<()> {
+    let sos_arr = as_f64_2d(sos_cpu)?;
+    let sos_ro = sos_arr.readonly();
+    if sos_ro.shape()[1] != 6 {
+        return Err(PyValueError::new_err(format!(
+            "sos_cpu must have shape [K, 6], got {:?}",
+            sos_ro.shape()
+        )));
+    }
+    let sos_slice = sos_ro.as_slice()?;
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::sos_cascade_scan_f32(
+            x_ptr,
+            sos_slice,
+            state_ptr,
+            y_a_ptr,
+            y_b_ptr,
+            next_state_ptr,
+            status_ptr,
+            aggregate_ptr,
+            prefix_ptr,
+            tile_counter_ptr,
+            channels,
+            frames,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Single-pass decoupled-look-back DF2T parallel scan over all `K` sections on CUDA (`f64`).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_sos_cascade_scan_f64(
+    py: Python<'_>,
+    x_ptr: u64,
+    sos_cpu: &Bound<'_, PyAny>,
+    state_ptr: u64,
+    y_a_ptr: u64,
+    y_b_ptr: u64,
+    next_state_ptr: u64,
+    status_ptr: u64,
+    aggregate_ptr: u64,
+    prefix_ptr: u64,
+    tile_counter_ptr: u64,
+    channels: usize,
+    frames: usize,
+    stream: u64,
+) -> PyResult<()> {
+    let sos_arr = as_f64_2d(sos_cpu)?;
+    let sos_ro = sos_arr.readonly();
+    if sos_ro.shape()[1] != 6 {
+        return Err(PyValueError::new_err(format!(
+            "sos_cpu must have shape [K, 6], got {:?}",
+            sos_ro.shape()
+        )));
+    }
+    let sos_slice = sos_ro.as_slice()?;
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::sos_cascade_scan_f64(
+            x_ptr,
+            sos_slice,
+            state_ptr,
+            y_a_ptr,
+            y_b_ptr,
+            next_state_ptr,
+            status_ptr,
+            aggregate_ptr,
+            prefix_ptr,
+            tile_counter_ptr,
+            channels,
+            frames,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// 3-phase Blelloch DF2T oracle scan over all `K` sections on CUDA (`f32`).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_sos_cascade_oracle_f32(
+    py: Python<'_>,
+    x_ptr: u64,
+    sos_cpu: &Bound<'_, PyAny>,
+    state_ptr: u64,
+    y_a_ptr: u64,
+    y_b_ptr: u64,
+    next_state_ptr: u64,
+    block_agg_ptr: u64,
+    channels: usize,
+    frames: usize,
+    stream: u64,
+) -> PyResult<()> {
+    let sos_arr = as_f64_2d(sos_cpu)?;
+    let sos_ro = sos_arr.readonly();
+    if sos_ro.shape()[1] != 6 {
+        return Err(PyValueError::new_err(format!(
+            "sos_cpu must have shape [K, 6], got {:?}",
+            sos_ro.shape()
+        )));
+    }
+    let sos_slice = sos_ro.as_slice()?;
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::sos_cascade_oracle_f32(
+            x_ptr,
+            sos_slice,
+            state_ptr,
+            y_a_ptr,
+            y_b_ptr,
+            next_state_ptr,
+            block_agg_ptr,
+            channels,
+            frames,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// 3-phase Blelloch DF2T oracle scan over all `K` sections on CUDA (`f64`).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_sos_cascade_oracle_f64(
+    py: Python<'_>,
+    x_ptr: u64,
+    sos_cpu: &Bound<'_, PyAny>,
+    state_ptr: u64,
+    y_a_ptr: u64,
+    y_b_ptr: u64,
+    next_state_ptr: u64,
+    block_agg_ptr: u64,
+    channels: usize,
+    frames: usize,
+    stream: u64,
+) -> PyResult<()> {
+    let sos_arr = as_f64_2d(sos_cpu)?;
+    let sos_ro = sos_arr.readonly();
+    if sos_ro.shape()[1] != 6 {
+        return Err(PyValueError::new_err(format!(
+            "sos_cpu must have shape [K, 6], got {:?}",
+            sos_ro.shape()
+        )));
+    }
+    let sos_slice = sos_ro.as_slice()?;
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::sos_cascade_oracle_f64(
+            x_ptr,
+            sos_slice,
+            state_ptr,
+            y_a_ptr,
+            y_b_ptr,
+            next_state_ptr,
+            block_agg_ptr,
+            channels,
+            frames,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Feed-forward 1-tap delay line on CUDA (`f32`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_delay_line_f32(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    channels: usize,
+    frames: usize,
+    delay_samples: usize,
+    decay: f64,
+    mix: f64,
+    stream: u64,
+) -> PyResult<()> {
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::delay_line_f32(
+            input_ptr,
+            output_ptr,
+            channels,
+            frames,
+            delay_samples,
+            decay,
+            mix,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Feed-forward 1-tap delay line on CUDA (`f64`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_delay_line_f64(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    channels: usize,
+    frames: usize,
+    delay_samples: usize,
+    decay: f64,
+    mix: f64,
+    stream: u64,
+) -> PyResult<()> {
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::delay_line_f64(
+            input_ptr,
+            output_ptr,
+            channels,
+            frames,
+            delay_samples,
+            decay,
+            mix,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful decoupled peak/RMS compressor on CUDA (`f32`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_compressor_f32(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    state_ptr: u64,
+    channels: usize,
+    frames: usize,
+    threshold_db: f64,
+    inv_ratio: f64,
+    knee_db: f64,
+    makeup_db: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    rms_coeff: f64,
+    detector: i32,
+    stream: u64,
+) -> PyResult<()> {
+    let params = fluxion_ops::CompressorParams {
+        threshold_db,
+        inv_ratio,
+        knee_db,
+        makeup_db,
+        attack_coeff,
+        release_coeff,
+        rms_coeff,
+        is_rms: detector == 1,
+    };
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::compressor_f32(
+            input_ptr, output_ptr, state_ptr, channels, frames, &params, stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful decoupled peak/RMS compressor on CUDA (`f64`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_compressor_f64(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    state_ptr: u64,
+    channels: usize,
+    frames: usize,
+    threshold_db: f64,
+    inv_ratio: f64,
+    knee_db: f64,
+    makeup_db: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    rms_coeff: f64,
+    detector: i32,
+    stream: u64,
+) -> PyResult<()> {
+    let params = fluxion_ops::CompressorParams {
+        threshold_db,
+        inv_ratio,
+        knee_db,
+        makeup_db,
+        attack_coeff,
+        release_coeff,
+        rms_coeff,
+        is_rms: detector == 1,
+    };
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::compressor_f64(
+            input_ptr, output_ptr, state_ptr, channels, frames, &params, stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful decoupled peak/RMS downward expander on CUDA (`f32`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_expander_f32(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    state_ptr: u64,
+    channels: usize,
+    frames: usize,
+    threshold_db: f64,
+    slope: f64,
+    knee_db: f64,
+    floor_db: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    rms_coeff: f64,
+    detector: i32,
+    stream: u64,
+) -> PyResult<()> {
+    let params = fluxion_ops::ExpanderParams {
+        threshold_db,
+        slope,
+        knee_db,
+        floor_db,
+        attack_coeff,
+        release_coeff,
+        rms_coeff,
+        is_rms: detector == 1,
+    };
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::expander_f32(
+            input_ptr, output_ptr, state_ptr, channels, frames, &params, stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful decoupled peak/RMS downward expander on CUDA (`f64`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_expander_f64(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    state_ptr: u64,
+    channels: usize,
+    frames: usize,
+    threshold_db: f64,
+    slope: f64,
+    knee_db: f64,
+    floor_db: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    rms_coeff: f64,
+    detector: i32,
+    stream: u64,
+) -> PyResult<()> {
+    let params = fluxion_ops::ExpanderParams {
+        threshold_db,
+        slope,
+        knee_db,
+        floor_db,
+        attack_coeff,
+        release_coeff,
+        rms_coeff,
+        is_rms: detector == 1,
+    };
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::expander_f64(
+            input_ptr, output_ptr, state_ptr, channels, frames, &params, stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful brick-wall look-ahead limiter on CUDA (`f32`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_limiter_f32(
+    py: Python<'_>,
+    input_ptr: u64,
+    peak_env_ptr: u64,
+    output_ptr: u64,
+    state_ptr: u64,
+    channels: usize,
+    frames: usize,
+    threshold_lin: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    stream: u64,
+) -> PyResult<()> {
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::limiter_f32(
+            input_ptr,
+            peak_env_ptr,
+            output_ptr,
+            state_ptr,
+            channels,
+            frames,
+            threshold_lin,
+            attack_coeff,
+            release_coeff,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful brick-wall look-ahead limiter on CUDA (`f64`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_limiter_f64(
+    py: Python<'_>,
+    input_ptr: u64,
+    peak_env_ptr: u64,
+    output_ptr: u64,
+    state_ptr: u64,
+    channels: usize,
+    frames: usize,
+    threshold_lin: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    stream: u64,
+) -> PyResult<()> {
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::limiter_f64(
+            input_ptr,
+            peak_env_ptr,
+            output_ptr,
+            state_ptr,
+            channels,
+            frames,
+            threshold_lin,
+            attack_coeff,
+            release_coeff,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful Freeverb-style reverb on CUDA (`f32`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_reverb_f32(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    scratch_ptr: u64,
+    fstore_ptr: u64,
+    idx_ptr: u64,
+    channels: usize,
+    frames: usize,
+    fs: u32,
+    feedback: f64,
+    damp: f64,
+    input_gain: f64,
+    allpass_fb: f64,
+    wet: f64,
+    dry: f64,
+    stream: u64,
+) -> PyResult<()> {
+    let params = fluxion_ops::ReverbParams {
+        fs,
+        feedback,
+        damp,
+        input_gain,
+        allpass_fb,
+        wet,
+        dry,
+    };
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::reverb_f32(
+            input_ptr,
+            output_ptr,
+            scratch_ptr,
+            fstore_ptr,
+            idx_ptr,
+            channels,
+            frames,
+            &params,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
+/// Stateful Freeverb-style reverb on CUDA (`f64`), releasing the GIL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn cuda_reverb_f64(
+    py: Python<'_>,
+    input_ptr: u64,
+    output_ptr: u64,
+    scratch_ptr: u64,
+    fstore_ptr: u64,
+    idx_ptr: u64,
+    channels: usize,
+    frames: usize,
+    fs: u32,
+    feedback: f64,
+    damp: f64,
+    input_gain: f64,
+    allpass_fb: f64,
+    wet: f64,
+    dry: f64,
+    stream: u64,
+) -> PyResult<()> {
+    let params = fluxion_ops::ReverbParams {
+        fs,
+        feedback,
+        damp,
+        input_gain,
+        allpass_fb,
+        wet,
+        dry,
+    };
+    py.allow_threads(|| unsafe {
+        fluxion_cuda::reverb_f64(
+            input_ptr,
+            output_ptr,
+            scratch_ptr,
+            fstore_ptr,
+            idx_ptr,
+            channels,
+            frames,
+            &params,
+            stream,
+        )
+    })
+    .map_err(cuda_err)
+}
+
 #[pymodule]
 fn _fluxion(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Chain>()?;
@@ -1903,6 +2532,24 @@ fn _fluxion(m: &Bound<'_, PyModule>) -> PyResult<()> {
         reverb_forward_stateful_f64,
         delay_line_forward_f32,
         delay_line_forward_f64,
+        cuda_driver_available,
+        reverb_scratch_len,
+        cuda_sos_sequential_f32,
+        cuda_sos_sequential_f64,
+        cuda_sos_cascade_scan_f32,
+        cuda_sos_cascade_scan_f64,
+        cuda_sos_cascade_oracle_f32,
+        cuda_sos_cascade_oracle_f64,
+        cuda_delay_line_f32,
+        cuda_delay_line_f64,
+        cuda_compressor_f32,
+        cuda_compressor_f64,
+        cuda_expander_f32,
+        cuda_expander_f64,
+        cuda_limiter_f32,
+        cuda_limiter_f64,
+        cuda_reverb_f32,
+        cuda_reverb_f64,
         py_certify_sos,
         load_fxg,
         time_stretch,

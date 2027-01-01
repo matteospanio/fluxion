@@ -22,7 +22,7 @@ name = "fluxion_ops"
 workspace = true
 
 [dependencies]
-fluxion-core = { package = "fluxion-dsp-core", path = "../fluxion-core", version = "0.4.0" }
+fluxion-core = { package = "fluxion-dsp-core", path = "../fluxion-core", version = "0.5.0" }
 rustfft = "6"  # FFT linear convolution for long FIR kernels (D5)
 # Burn/CubeCL backends are added in later milestones.
 
